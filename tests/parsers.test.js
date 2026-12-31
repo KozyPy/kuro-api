@@ -8,7 +8,7 @@ const {
   parseBrowse,
   normalizeAnime,
 } = require("../src/parsers");
-const { buildLanguages, mapSubtitles, normLang } = require("../src/stream");
+const { buildLanguages, mapSubtitles, normLang, parseVdoHideServers } = require("../src/stream");
 
 test("parseCards extracts ids, posters, meta, score and audio badges", () => {
   const html = `
@@ -145,4 +145,26 @@ test("stream helpers normalize languages and subtitles", () => {
   assert.equal(subs.length, 2);
   assert.equal(subs[0].label, "English");
   assert.equal(subs[0].default, true);
+});
+
+test("parseVdoHideServers extracts multi-language track keys", () => {
+  const html = `
+    <div id="servers-dub-hindi-body">
+      <button class="server-btn vdohide-server-btn av-server"
+        data-server="vdohide:25" data-vdohide-id="25"
+        data-vdo-track-key="sony yay 2nd dub~[deadtoons]|hin|hindi|0">Hindi</button>
+      <button class="server-btn vdohide-server-btn av-server"
+        data-server="vdohide:25" data-vdohide-id="25"
+        data-vdo-track-key="sony yay 2nd dub~[deadtoons] 2|tam|multi|0">Tamil</button>
+      <button class="server-btn vdohide-server-btn av-server"
+        data-server="vdohide:493" data-vdohide-id="493"
+        data-vdo-track-key="japanese|jpn|sub|0">Japanese</button>
+    </div>`;
+  const servers = parseVdoHideServers(html);
+  assert.equal(servers.length, 3);
+  assert.deepEqual(servers.map((s) => s.lang), ["hindi", "tamil", "japanese"]);
+  assert.equal(servers[0].id, "25");
+  assert.equal(servers[1].name, "sony yay 2nd dub~[deadtoons] 2");
+  const langs = buildLanguages(servers);
+  assert.deepEqual(langs.map((l) => l.key), ["english", "hindi", "tamil"]);
 });

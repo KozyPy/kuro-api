@@ -14,6 +14,7 @@
  *   Puls    HLS   animesalt_stream.php (Japanese / English / Hindi / Tamil / ...)
  */
 
+const cheerio = require("cheerio");
 const { AV, avText, avJson, cached } = require("./upstream");
 
 const LANG_ALIASES = {
@@ -85,6 +86,51 @@ function guessLangFromName(name) {
     if (key !== "multi" && s.includes(key)) return key;
   }
   return "";
+}
+
+// ------------------------------------------- VdoHide server catalog
+
+/**
+ * Parses VdoHide audio buttons from an AniVault watch page. Each button carries
+ * a stream id (`data-vdohide-id`) and a track key such as
+ * `label|hin|hindi|0` (label | ISO language | dub group | occurrence).
+ */
+function parseVdoHideServers(html) {
+  const out = [];
+  const seen = new Set();
+  const $ = cheerio.load(String(html || ""));
+  $("button.vdohide-server-btn").each((_, el) => {
+    const $el = $(el);
+    const server = String($el.attr("data-server") || "");
+    const match = server.match(/^vdohide:(\d+)$/);
+    const id = String($el.attr("data-vdohide-id") || (match ? match[1] : "")).trim();
+    if (!/^\d+$/.test(id)) return;
+    const trackKey = String($el.attr("data-vdo-track-key") || "").trim();
+    const parts = trackKey.split("|");
+    const rawLang = parts[1] || "";
+    const group = (parts[2] || "").trim().toLowerCase();
+    const lang = normLang(rawLang) || guessLangFromName(parts[0] || $el.text());
+    if (!lang || lang === "multi") return;
+    const name = (parts[0] || $el.text() || `VdoHide ${id}`).replace(/\s+/g, " ").trim();
+    const key = `${id}::${trackKey}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ id, name, lang, group, trackKey });
+  });
+  return out;
+}
+
+async function getVdoHideServers(id, ep) {
+  return cached(`vdolist:${id}:${ep}`, 5 * 60 * 1000, async () => {
+    try {
+      const html = await avText(`/watch?anime=${enc(id)}&ep=${enc(ep)}`, {
+        timeout: 12000,
+      });
+      return parseVdoHideServers(html);
+    } catch (_) {
+      return [];
+    }
+  });
 }
 
 function enc(v) {
@@ -182,7 +228,7 @@ async function getAnimeSaltServers(id, ep, mal) {
 function buildLanguages(servers) {
   const byLang = new Map();
   for (const s of servers) {
-    if (!s || !s.lang) continue;
+    if (!s || !s.lang || s.lang === "japanese") continue;
     if (!byLang.has(s.lang)) byLang.set(s.lang, []);
     byLang.get(s.lang).push(s.name);
   }
@@ -329,6 +375,45 @@ async function animeSalt({ id, ep, audioParam, mal, server, lang, providerId, ra
   });
 }
 
+async function vdoHideSource({ id, ep, vdoId, language, providerId, rank, serverLabel }) {
+  const d = await cached(`vdostream:${vdoId}`, 25 * 1000, async () => {
+    try {
+      return await avJson(`${AV}/api/vdohide_stream.php?id=${enc(vdoId)}`, {
+        referer: watchReferer(id, ep),
+        timeout: 8000,
+      });
+    } catch (_) {
+      return null;
+    }
+  });
+  if (!d) return null;
+  const hlsUrl = cleanUrl(d.m3u8 || d.masterUrl);
+  if (!hlsUrl || d.iframeOnly === true) return null;
+  const tracks = Array.isArray(d.audioTracks) ? d.audioTracks : [];
+  if (tracks.length && language) {
+    const found = tracks.some((t) => {
+      const code = normLang(t && t.lang);
+      const group = normLang(t && t.group);
+      return code === language || group === language;
+    });
+    if (!found) return null;
+  }
+  return makeSource({
+    id: providerId,
+    provider: "vdohide",
+    server: serverLabel,
+    detail: d.label || null,
+    kind: "hls",
+    url: hlsUrl,
+    language,
+    subtitles: mapSubtitles(d.subtitles, language),
+    intro: mapTiming(d.intro),
+    outro: mapTiming(d.outro),
+    embedUrl: cleanUrl(d.embedUrl) || null,
+    rank,
+  });
+}
+
 // ---------------------------------------------------------------- main
 
 /**
@@ -373,11 +458,9 @@ async function getStream({ id, ep, audio, lang, mal, only }) {
     const referer = watchReferer(id, episode);
     const audioParam = audioMode;
 
-    // Kick off the AnimeSalt dub-language list immediately; it runs in
-    // parallel with every other provider probe.
-    const listPromise = malId
-      ? getAnimeSaltServers(id, episode, malId).catch(() => [])
-      : Promise.resolve([]);
+    // Kick off the VdoHide audio-track list immediately; it runs in parallel
+    // with every other provider probe and drives the dub language tabs.
+    const listPromise = getVdoHideServers(id, episode).catch(() => []);
 
     const collected = [];
     const pending = [];
@@ -453,6 +536,35 @@ async function getStream({ id, ep, audio, lang, mal, only }) {
       );
     }
 
+    // VdoHide multiplexes several dub languages (Hindi, Tamil, Telugu,
+    // English, Japanese...) into one HLS master. Probe the ids whose listed
+    // track matches the requested language and expose them as fallback
+    // sources; the app selects the matching audio rendition on playback.
+    const vdoLang = audioMode === "sub" ? "japanese" : language;
+    schedule(
+      listPromise.then((servers) => {
+        const ids = [];
+        for (const s of Array.isArray(servers) ? servers : []) {
+          if (!s || s.lang !== vdoLang || ids.includes(s.id)) continue;
+          ids.push(s.id);
+          if (ids.length >= 4) break;
+        }
+        return Promise.allSettled(
+          ids.map((vdoId, i) =>
+            vdoHideSource({
+              id,
+              ep: episode,
+              vdoId,
+              language: vdoLang,
+              providerId: i === 0 ? `vdo-${vdoLang}` : `vdo-${vdoLang}-${i + 1}`,
+              rank: 90 + i,
+              serverLabel: i === 0 ? "VdoHide" : `VdoHide ${i + 1}`,
+            })
+          )
+        ).then((rs) => rs.map((r) => (r.status === "fulfilled" ? r.value : null)).filter(Boolean));
+      })
+    );
+
     // Wait for all probes, but never longer than ~9.5s: return whatever has
     // resolved by then so a single slow provider can't stall playback.
     await Promise.race([
@@ -499,6 +611,8 @@ async function getStream({ id, ep, audio, lang, mal, only }) {
 module.exports = {
   getStream,
   getMalId,
+  parseVdoHideServers,
+  vdoHideSource,
   normLang,
   langLabel,
   LANG_LABELS,
