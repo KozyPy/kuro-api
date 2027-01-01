@@ -231,6 +231,11 @@ app.get(
       .filter(Boolean)
       .slice(0, 12);
     res.setHeader("Cache-Control", "no-store");
+    if (req.query.relays === "1") {
+      const { probeRelays } = require("./diagnostics");
+      res.json({ ok: true, relays: await probeRelays() });
+      return;
+    }
     if (req.query.raw === "1") {
       const { probeRawLogin } = require("./diagnostics");
       const base = String(req.query.base || "https://api.inmoviebox.com").replace(/\/$/, "");
