@@ -12,7 +12,16 @@ const crypto = require("crypto");
 const { httpJson, httpText, cached, cacheDel, cacheSet, UpstreamError } = require("../upstream");
 const { normLang, langLabel } = require("../parsers");
 
-const MB_API_BASE = "https://api.inmoviebox.com";
+const DEFAULT_MB_API_BASES = [
+  "https://api.inmoviebox.com",
+  "https://api6.aoneroom.com",
+  "https://apig.inmoviebox.com",
+  "https://apii.inmoviebox.com",
+];
+const MB_API_BASES = (process.env.MB_API_BASES
+  ? process.env.MB_API_BASES.split(",").map((h) => h.trim()).filter(Boolean)
+  : DEFAULT_MB_API_BASES);
+let MB_API_BASE = process.env.MB_API_BASE || MB_API_BASES[0];
 const MB_BFF = "/wefeed-mobile-bff";
 const MB_SEARCH_PATH = `${MB_BFF}/subject-api/search/v2`;
 const MB_LIST_PATH = `${MB_BFF}/subject-api/list`;
@@ -104,14 +113,14 @@ function signedHeaders(method, url, body, token) {
     "X-Client-Info": JSON.stringify(clientInfo),
     "X-Client-Status": "0",
     "X-Play-Mode": "2",
-    Referer: `${MB_API_BASE}/`,
+    Referer: `${new URL(url).origin}/`,
   };
   if (token) headers.Authorization = `Bearer ${token}`;
   return headers;
 }
 
-async function fetchGuestToken() {
-  const url = `${MB_API_BASE}${MB_BFF}/user-api/visitor-login`;
+async function fetchGuestToken(base = MB_API_BASE) {
+  const url = `${base}${MB_BFF}/user-api/visitor-login`;
   const body = JSON.stringify({});
   return httpJson(url, {
     method: "POST",
@@ -126,8 +135,31 @@ async function fetchGuestToken() {
   });
 }
 
+let activeBase = null;
+
+async function ensureApiBase() {
+  if (activeBase) return activeBase;
+  if (process.env.MB_API_BASE) {
+    activeBase = MB_API_BASE;
+    return activeBase;
+  }
+  for (const base of MB_API_BASES) {
+    try {
+      await fetchGuestToken(base);
+      activeBase = base;
+      MB_API_BASE = base;
+      return activeBase;
+    } catch (_) {
+      // Try the next known MovieBox host.
+    }
+  }
+  activeBase = MB_API_BASE;
+  return activeBase;
+}
+
 async function getToken() {
-  return cached("moviebox:guest-token", 24 * 60 * 60 * 1000, fetchGuestToken);
+  await ensureApiBase();
+  return cached("moviebox:guest-token", 24 * 60 * 60 * 1000, async () => fetchGuestToken(activeBase));
 }
 
 async function mbRequest(path, method = "GET", bodyObject = null, retryAuth = true) {
@@ -147,7 +179,7 @@ async function mbRequest(path, method = "GET", bodyObject = null, retryAuth = tr
     if (retryAuth && err && (err.status === 401 || err.status === 441)) {
       // The cached guest token can expire; force one fresh login and retry.
       cacheDel("moviebox:guest-token");
-      const fresh = await fetchGuestToken();
+      const fresh = await fetchGuestToken((await ensureApiBase()));
       cacheSet("moviebox:guest-token", fresh, 24 * 60 * 60 * 1000);
       return mbRequest(path, method, bodyObject, false);
     }
