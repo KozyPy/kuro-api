@@ -104,15 +104,18 @@ async function resolveZoko({ malId, ep, audioMode, language, rank = 30 }) {
   }
   if (!config || !config.src) return base;
 
-  let masterText = "";
+  let masterText = null;
   try {
     masterText = await httpText(config.src, {
       headers: { Referer: REFERER },
       timeout: 7000,
     });
   } catch (_) {
-    masterText = "";
+    masterText = null;
   }
+  // If the master could not be inspected we cannot tell whether the CDN
+  // requires a Referer, so do not hand out an unverified protected URL.
+  if (masterText == null) return base;
   const audioTracks = parseHlsAudioRenditions(masterText);
   const trackLangs = audioTracks.map((t) => t.lang);
 
@@ -120,7 +123,7 @@ async function resolveZoko({ malId, ep, audioMode, language, rank = 30 }) {
   // separate audio renditions. A master without audio renditions is a muxed
   // single-language stream (the normal case for /sub and /dub).
   if (audioMode === "dub" && trackLangs.length && !trackLangs.includes(language)) {
-    return { source: null, languages, requiresReferer: false, audioTracks };
+    return { ...base, audioTracks };
   }
 
   const requiresReferer = audioTracks.length > 0;
