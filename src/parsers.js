@@ -1,9 +1,13 @@
 /**
- * HTML/JSON → clean JSON normalizers for the AniVault catalog pages.
+ * Pure parsers/normalizers for:
+ *   - AniList GraphQL metadata (catalog cards, anime detail)
+ *   - ZokoAnime player configs
+ *   - AnimeSalt HTML (search, series, seasons, episodes) and Ravok playlists
  */
 
 const cheerio = require("cheerio");
 
+// Genre ids stay numeric so the Android app can keep sending `genres=1,14`.
 const GENRES = [
   { id: "1", name: "Action" },
   { id: "2", name: "Adventure" },
@@ -24,376 +28,640 @@ const GENRES = [
   { id: "17", name: "Sports" },
   { id: "18", name: "Supernatural" },
   { id: "19", name: "Suspense" },
-  { id: "20", name: "Mystery" },
+  { id: "20", name: "Thriller" },
+  { id: "21", name: "Hentai" },
 ];
-// AniList genre id 20 is Thriller — keep the list accurate.
-GENRES[19] = { id: "20", name: "Thriller" };
+
+const HENTAI_GENRE = "21";
+const ADULT_GENRE_NAME = "Hentai";
+
+// ------------------------------------------------------------- languages
+
+const LANG_ALIASES = {
+  en: "english", eng: "english", english: "english",
+  hi: "hindi", hin: "hindi", hindi: "hindi",
+  ja: "japanese", jpn: "japanese", japanese: "japanese",
+  ta: "tamil", tam: "tamil", tamil: "tamil",
+  te: "telugu", tel: "telugu", telugu: "telugu",
+  ml: "malayalam", mal: "malayalam", malayalam: "malayalam",
+  kn: "kannada", kan: "kannada", kannada: "kannada",
+  bn: "bengali", ben: "bengali", bangla: "bengali", bengali: "bengali",
+  es: "spanish", spa: "spanish", spanish: "spanish",
+  de: "german", ger: "german", deu: "german", german: "german",
+  fr: "french", fre: "french", fra: "french", french: "french",
+  pt: "portuguese", por: "portuguese", portuguese: "portuguese",
+  ko: "korean", kor: "korean", korean: "korean",
+  ar: "arabic", ara: "arabic", arabic: "arabic",
+  ru: "russian", rus: "russian", russian: "russian",
+  id: "indonesian", ind: "indonesian", indonesian: "indonesian",
+  th: "thai", tha: "thai", thai: "thai",
+  vi: "vietnamese", vie: "vietnamese", vietnamese: "vietnamese",
+  ur: "urdu", urd: "urdu", urdu: "urdu",
+  zh: "chinese", zho: "chinese", chi: "chinese", chinese: "chinese",
+  multi: "multi",
+};
+
+const LANG_LABELS = {
+  english: "English",
+  hindi: "Hindi",
+  tamil: "Tamil",
+  telugu: "Telugu",
+  malayalam: "Malayalam",
+  kannada: "Kannada",
+  bengali: "Bengali",
+  japanese: "Japanese",
+  spanish: "Spanish",
+  german: "German",
+  french: "French",
+  portuguese: "Portuguese",
+  korean: "Korean",
+  arabic: "Arabic",
+  russian: "Russian",
+  indonesian: "Indonesian",
+  thai: "Thai",
+  vietnamese: "Vietnamese",
+  urdu: "Urdu",
+  chinese: "Chinese",
+  multi: "Multi Audio",
+};
+
+const LANG_ORDER = [
+  "english", "hindi", "tamil", "telugu", "malayalam", "kannada", "bengali",
+  "spanish", "german", "french", "portuguese", "korean", "arabic", "russian",
+  "indonesian", "thai", "vietnamese", "urdu", "chinese", "multi",
+];
+
+const ISO2 = {
+  english: "en", hindi: "hi", tamil: "ta", telugu: "te", malayalam: "ml",
+  kannada: "kn", bengali: "bn", japanese: "ja", spanish: "es", german: "de",
+  french: "fr", portuguese: "pt", korean: "ko", arabic: "ar", russian: "ru",
+  indonesian: "id", thai: "th", vietnamese: "vi", urdu: "ur", chinese: "zh",
+};
+
+const ISO3 = {
+  english: "eng", hindi: "hin", tamil: "tam", telugu: "tel", malayalam: "mal",
+  kannada: "kan", bengali: "ben", japanese: "jpn", spanish: "spa", german: "ger",
+  french: "fre", portuguese: "por", korean: "kor", arabic: "ara", russian: "rus",
+  indonesian: "ind", thai: "tha", vietnamese: "vie", urdu: "urd", chinese: "zho",
+};
+
+function normLang(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return "";
+  const base = s.split(/[-(]/)[0].trim();
+  if (LANG_ALIASES[s]) return LANG_ALIASES[s];
+  if (LANG_ALIASES[base]) return LANG_ALIASES[base];
+  for (const key of LANG_ORDER) {
+    if (key !== "multi" && s.includes(key)) return key;
+  }
+  if (s.includes("portug")) return "portuguese";
+  return base || s;
+}
+
+function langLabel(key) {
+  if (LANG_LABELS[key]) return LANG_LABELS[key];
+  return key ? key.charAt(0).toUpperCase() + key.slice(1) : "Dub";
+}
+
+function iso2(lang) {
+  const key = normLang(lang);
+  return ISO2[key] || "";
+}
+
+// ----------------------------------------------------------- text utils
 
 function squash(text) {
   return String(text || "").replace(/\s+/g, " ").trim();
 }
 
-function imageFrom($img) {
-  if (!$img || !$img.length) return "";
-  const candidates = [
-    $img.attr("data-deferred-src"),
-    $img.attr("data-src"),
-    $img.attr("data-original"),
-    $img.attr("data-fallback-src"),
-    $img.attr("data-srcset"),
-    $img.attr("src"),
-  ];
-  for (const c of candidates) {
-    if (c && !c.startsWith("data:")) return c.split(" ")[0];
-  }
+function decodeEntities(text) {
+  return String(text || "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0?39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)));
+}
+
+/** AniList descriptions contain light HTML even with asHtml: false. */
+function cleanDescription(html) {
+  if (!html) return "";
+  let s = String(html)
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>/gi, "\n")
+    .replace(/<[^>]+>/g, "");
+  s = decodeEntities(s);
+  return s
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function normalizeSearchText(text) {
+  return decodeEntities(String(text || ""))
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function titleBase(text) {
+  return normalizeSearchText(text)
+    .split(/\b(?:season|part|cour|the final season)\b/)[0]
+    .trim();
+}
+
+// ------------------------------------------------------- AniList mapping
+
+const FALLBACK_ID_OFFSET = 900000000;
+
+/** Canonical numeric catalog id: MAL id when present, else 900000000 + AniList id. */
+function canonicalId(media) {
+  if (!media) return "";
+  if (media.idMal != null && Number.isFinite(Number(media.idMal))) return String(media.idMal);
+  if (media.id != null && Number.isFinite(Number(media.id))) return String(FALLBACK_ID_OFFSET + Number(media.id));
   return "";
 }
 
-function parseMeta(metaText) {
-  const parts = squash(metaText)
-    .split("·")
-    .map((p) => p.trim())
-    .filter(Boolean);
-  let type = null;
-  let year = null;
-  let episodes = null;
-  for (const part of parts) {
-    const eps = part.match(/^(\d+)\s*eps?$/i);
-    if (eps) {
-      episodes = Number(eps[1]);
-      continue;
-    }
-    if (/^\d{4}$/.test(part)) {
-      year = Number(part);
-      continue;
-    }
-    if (!type) type = part;
+function isFallbackId(id) {
+  return /^\d+$/.test(String(id)) && Number(id) >= FALLBACK_ID_OFFSET;
+}
+
+function anilistIdFromFallback(id) {
+  return isFallbackId(id) ? Number(id) - FALLBACK_ID_OFFSET : null;
+}
+
+function friendlyStatus(status) {
+  switch (String(status || "").toUpperCase()) {
+    case "RELEASING": return "Releasing";
+    case "FINISHED": return "Finished";
+    case "NOT_YET_RELEASED": return "Not yet released";
+    case "CANCELLED": return "Cancelled";
+    case "HIATUS": return "Hiatus";
+    default: return status || null;
   }
-  return { type, year, episodes };
 }
 
-function parseAudio($el) {
-  const segs = $el
-    .find(".anime-card-audio-seg")
-    .map((_, s) => squash(cheerio.load(s).text()))
-    .get();
-  let raw = segs.length ? segs.join(" ") : squash($el.find(".anime-card-audio").text());
-  if (!raw) return [];
-  const out = [];
-  if (/sub/i.test(raw)) out.push("sub");
-  if (/dub/i.test(raw)) out.push("dub");
-  if (!out.length && /hindi/i.test(raw)) out.push("hindi");
-  return out;
+function friendlyRole(role) {
+  const s = String(role || "").toLowerCase();
+  if (!s) return "";
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-function parseCard($, el) {
-  const $el = $(el);
-  const href = $el.attr("href") || $el.find("a").first().attr("href") || "";
-  let id =
-    $el.attr("data-hoshika-id") ||
-    $el.find("[data-anime-id]").first().attr("data-anime-id") ||
-    (href.match(/[?&]id=(\d+)/) || [])[1] ||
-    "";
-  id = String(id);
+function mediaTitle(m) {
+  const t = (m && m.title) || {};
+  return t.english || t.romaji || t.native || "";
+}
+
+function mediaCard(m) {
+  if (!m) return null;
+  const id = canonicalId(m);
   if (!/^\d+$/.test(id)) return null;
-
-  const $img = $el.find("img").first();
-  const title = squash($el.find(".anime-card-title").text()) || squash($img.attr("alt")) || "";
-  const metaText = squash($el.find(".anime-card-meta").first().text());
-  const { type, year, episodes } = parseMeta(metaText);
-  const scoreText =
-    squash($el.find(".anime-card-rating").first().text()) ||
-    squash($el.find(".anime-card-score").first().text());
-  const scoreMatch = scoreText.match(/(\d+(?:\.\d+)?)/);
-  const score = scoreMatch ? Number(scoreMatch[1]) : null;
-
+  const title = mediaTitle(m);
+  if (!title) return null;
+  const score = m.averageScore != null ? Math.round(Number(m.averageScore)) / 10 : null;
   return {
     id,
     title,
-    image: imageFrom($img),
-    type,
-    year,
-    episodes,
-    score,
-    audio: parseAudio($el),
+    image: (m.coverImage && (m.coverImage.extraLarge || m.coverImage.large)) || "",
+    type: m.format || null,
+    year: m.seasonYear != null ? Number(m.seasonYear) : null,
+    episodes: m.episodes != null ? Number(m.episodes) : null,
+    score: Number.isFinite(score) ? score : null,
+    audio: ["sub"],
   };
 }
 
-function parseCards($, root = null) {
-  const scope = root ? $(root) : $.root();
-  const cards = [];
-  const seen = new Set();
-  scope.find(".anime-card").each((_, el) => {
-    const card = parseCard($, el);
-    if (card && !seen.has(card.id)) {
-      seen.add(card.id);
-      cards.push(card);
-    }
-  });
-  return cards;
-}
+function normalizeAnime(d, extras = {}) {
+  if (!d || !d.id) return null;
+  const rawEpisodes = Number(d.episodes) || 0;
+  const nextEp = d.nextAiringEpisode && Number(d.nextAiringEpisode.episode)
+    ? Number(d.nextAiringEpisode.episode) - 1
+    : 0;
+  let total = Math.max(rawEpisodes, nextEp);
+  if (!total && String(d.format || "").toUpperCase() === "MOVIE") total = 1;
+  if (total > 5000) total = 5000;
 
-/** Parse the `/` homepage hero carousel. */
-function parseHero(html) {
-  const $ = cheerio.load(html);
-  const hero = [];
-  $(".hero-slide").each((_, el) => {
-    const $el = $(el);
-    const link = $el.find(".hero-actions a").first().attr("href") || "";
-    const id = (link.match(/[?&]id=(\d+)/) || [])[1];
-    if (!id) return;
-    const title = squash($el.find(".hero-title").text());
-    const $bgImg = $el.find(".hero-bg img").first();
-    const desktopBg =
-      ($bgImg.attr("data-src") && !$bgImg.attr("data-src").startsWith("data:")
-        ? $bgImg.attr("data-src")
-        : null) ||
-      $bgImg.attr("data-original") ||
-      $bgImg.attr("data-src") ||
-      "";
-    const mobileBg = $el.find(".hero-bg source").first().attr("data-srcset") || "";
-    const logo = imageFrom($el.find(".hero-logo").first()) || null;
-    const description = squash($el.find(".hero-desc").text());
-    const genres = $el
-      .find(".hero-genre-tag")
-      .map((_, g) => squash($(g).text()))
-      .get()
-      .filter(Boolean);
-    const stats = $el
-      .find(".hero-stat-strip span")
-      .map((_, s) => squash($(s).text()))
-      .get()
-      .filter(Boolean);
-    let score = null;
-    let episodes = null;
-    let type = null;
-    for (const s of stats) {
-      const eps = s.match(/^(\d+)\s*eps?$/i);
-      if (eps) episodes = Number(eps[1]);
-      else if (/^\d+(\.\d+)?$/.test(s)) score = Number(s);
-      else if (!type) type = s;
-    }
-    hero.push({
-      id,
-      title,
-      banner: mobileBg || desktopBg,
-      desktopBanner: desktopBg,
-      logo,
-      description,
-      genres,
-      score,
-      episodes,
-      type,
-    });
-  });
-  return hero;
-}
-
-/** Parse `/api/home/catalog` sectionsHtml + sidebarHtml. */
-function parseCatalog(catalog) {
-  const sections = [];
-  if (catalog && catalog.sectionsHtml) {
-    const $ = cheerio.load(catalog.sectionsHtml);
-    $("section.content-section").each((_, sec) => {
-      const $sec = $(sec);
-      const title = squash($sec.find(".section-title").text());
-      const rowId = $sec.find(".scroll-row").attr("id") || "";
-      const items = parseCards($, $sec);
-      if (!title || !items.length) return;
-      sections.push({
-        id: rowId || title.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
-        title,
-        items,
-      });
-    });
+  const episodeList = [];
+  for (let n = 1; n <= total; n += 1) {
+    const meta = extras.episodeMeta && extras.episodeMeta.get(n);
+    episodeList.push(
+      meta || {
+        number: n,
+        title: null,
+        aired: null,
+        thumbnail: null,
+        filler: false,
+        recap: false,
+      }
+    );
   }
 
-  let top10 = [];
-  if (catalog && catalog.sidebarHtml) {
-    const $ = cheerio.load(catalog.sidebarHtml);
-    $(".sidebar-item").each((_, el) => {
-      const $el = $(el);
-      const href = $el.attr("href") || "";
-      const id = (href.match(/[?&]id=(\d+)/) || [])[1];
-      if (!id) return;
-      const rankText = squash($el.find(".sidebar-rank").text());
-      const metaText = squash($el.find(".sidebar-meta").text());
-      const scoreMatch = metaText.match(/(\d+(?:\.\d+)?)/);
-      const typeMatch = metaText.match(/·\s*([A-Za-z]+)/);
-      top10.push({
-        id,
-        title: squash($el.find(".sidebar-title").text()) || squash($el.find("img").attr("alt")),
-        image: imageFrom($el.find("img").first()),
-        rank: Number((rankText.match(/\d+/) || [0])[0]) || top10.length + 1,
-        score: scoreMatch ? Number(scoreMatch[1]) : null,
-        type: typeMatch ? typeMatch[1] : null,
-      });
-    });
-  }
-  return { sections, top10 };
-}
-
-/** Parse a `/browse` results page. */
-function parseBrowse(html) {
-  const $ = cheerio.load(html);
-  const items = parseCards($);
-  const page = Number(squash($(".pagination .current").text())) || 1;
-  let maxPage = page;
-  let hasNext = false;
-  $(".pagination a").each((_, a) => {
-    const href = $(a).attr("href") || "";
-    const label = squash($(a).text());
-    const m = href.match(/[?&]page=(\d+)/);
-    if (m) maxPage = Math.max(maxPage, Number(m[1]));
-    if (label === "›" || label === "»" || label === ">") hasNext = true;
-  });
-  if (maxPage > page) hasNext = true;
-  return { items, page, maxPage, hasNext };
-}
-
-/** Parse the `/search?q=` results page. */
-function parseSearch(html) {
-  const $ = cheerio.load(html);
-  // Search result cards use the same .anime-card markup.
-  return parseCards($);
-}
-
-/** Parse the deduplicated hoshika detail payload into the public anime shape. */
-function normalizeAnime(payload, episodesPayload) {
-  if (!payload || payload.ok === false || !payload.data) return null;
-  const d = payload.data;
-  const raw = d.raw || {};
-
-  const genres = (Array.isArray(d.genres) ? d.genres : raw.genres || [])
-    .map((g) => (typeof g === "string" ? g : g && g.name))
-    .filter(Boolean);
-
-  const studios = (raw.studios || [])
+  const studioEdges = (d.studios && Array.isArray(d.studios.edges) ? d.studios.edges : [])
+    .filter((e) => e && e.node && e.node.name)
     .slice()
-    .sort((a, b) => Number(Boolean(b.isMain)) - Number(Boolean(a.isMain)))
-    .map((s) => s && s.name)
-    .filter(Boolean);
+    .sort((a, b) => Number(Boolean(b.isMain)) - Number(Boolean(a.isMain)));
+  const studios = [...new Set(studioEdges.map((e) => e.node.name))];
 
-  const characters = (raw.characters || []).slice(0, 12).map((c) => ({
-    name: c.name || "",
-    role: c.role || "",
-    image: c.avatar || "",
-    voice: (c.seiyuu && c.seiyuu.name) || null,
-  }));
-
-  const recommendations = (raw.recommendations || [])
-    .map((r) => ({
-      id: String(r.shortId || r.id || ""),
-      title: r.title || "",
-      image: r.coverImage || "",
-      score: r.averageScore != null ? Math.round(Number(r.averageScore)) / 10 : null,
-      type: r.format || null,
-      year: r.seasonYear || null,
-      episodes: r.episodes || null,
-      audio: [],
+  const characters = (d.characters && Array.isArray(d.characters.edges) ? d.characters.edges : [])
+    .filter((e) => e && e.node)
+    .slice(0, 14)
+    .map((e) => ({
+      name: (e.node.name && (e.node.name.full || e.node.name.native)) || "",
+      role: friendlyRole(e.role),
+      image: (e.node.image && (e.node.image.large || e.node.image.medium)) || "",
+      voice: (Array.isArray(e.voiceActors) && e.voiceActors[0] && e.voiceActors[0].name && e.voiceActors[0].name.full) || null,
     }))
-    .filter((r) => /^\d+$/.test(r.id) && r.title);
+    .filter((c) => c.name);
 
-  const relations = (raw.relations || [])
-    .map((r) => ({
-      id: String(r.shortId || r.id || ""),
-      title: r.title || "",
-      image: r.coverImage || "",
-      score: null,
-      type: r.format || null,
-      year: r.seasonYear || null,
-      episodes: r.episodes || null,
-      audio: [],
-      relation: r.relationType || null,
-    }))
-    .filter((r) => /^\d+$/.test(r.id) && r.title);
+  const recommendations = (d.recommendations && Array.isArray(d.recommendations.nodes)
+    ? d.recommendations.nodes
+    : []
+  )
+    .map((n) => mediaCard(n && n.mediaRecommendation))
+    .filter(Boolean)
+    .slice(0, 12);
 
-  const totalEpisodes = Number(d.episodes || raw.episodes || 0);
+  const relations = (d.relations && Array.isArray(d.relations.edges) ? d.relations.edges : [])
+    .filter((e) => e && e.node && e.node.type === "ANIME")
+    .map((e) => {
+      const card = mediaCard(e.node);
+      return card ? { ...card, relation: e.relationType || null } : null;
+    })
+    .filter(Boolean)
+    .slice(0, 12);
 
-  // Episode list enrichment + padding (hoshika returns at most ~50 detailed rows).
-  const rawEps = episodesPayload && Array.isArray(episodesPayload.data) ? episodesPayload.data : [];
-  const byNumber = new Map();
-  for (const e of rawEps) {
-    const n = Number(e.number);
-    if (!Number.isInteger(n) || n <= 0) continue;
-    byNumber.set(n, {
-      number: n,
-      title: e.title || null,
-      aired: e.aired || null,
-      thumbnail: e.thumbnail || null,
-      filler: Boolean(e.filler),
-      recap: Boolean(e.recap),
-    });
-  }
-  const maxDetailed = rawEps.reduce((m, e) => Math.max(m, Number(e.number) || 0), 0);
-  const total = Math.max(totalEpisodes, maxDetailed, byNumber.size);
-  let episodeList;
-  if (total > 0 && total <= 4000) {
-    episodeList = [];
-    for (let n = 1; n <= total; n++) {
-      episodeList.push(
-        byNumber.get(n) || {
-          number: n,
-          title: null,
-          aired: null,
-          thumbnail: null,
-          filler: false,
-          recap: false,
-        }
-      );
-    }
-  } else {
-    episodeList = Array.from(byNumber.values()).sort((a, b) => a.number - b.number);
-  }
-
-  const score =
-    d.score != null
-      ? Number(d.score)
-      : raw.averageScore != null
-      ? Math.round(Number(raw.averageScore)) / 10
+  const score = d.averageScore != null ? Math.round(Number(d.averageScore)) / 10 : null;
+  const trailer =
+    d.trailer && d.trailer.site === "youtube" && d.trailer.id
+      ? { id: d.trailer.id, site: "youtube", url: `https://www.youtube.com/watch?v=${d.trailer.id}` }
       : null;
 
+  const titleObj = d.title || {};
+
   return {
-    id: String(d.shortId || raw.shortId || ""),
-    title: d.titleEnglish || d.title || raw.titleEnglish || raw.titleRomaji || "",
-    titleEnglish: d.titleEnglish || raw.titleEnglish || null,
-    titleRomaji: d.titleRomaji || raw.titleRomaji || null,
-    titleJapanese: d.titleJapanese || raw.titleJapanese || null,
-    synopsis: d.synopsis || raw.synopsis || "",
-    poster: d.poster || d.coverImage || raw.coverImage || "",
-    cover: d.cover || raw.bannerImage || raw.coverImage || "",
-    score,
-    status: d.status || raw.status || null,
-    type: d.type || raw.format || null,
-    year: d.year || raw.seasonYear || null,
-    season: d.season || raw.season || null,
-    duration: raw.episodeDuration || null,
-    rating: raw.rating || null,
+    id: canonicalId(d),
+    title: titleObj.english || titleObj.romaji || titleObj.native || "",
+    titleEnglish: titleObj.english || null,
+    titleRomaji: titleObj.romaji || null,
+    titleJapanese: titleObj.native || null,
+    synopsis: cleanDescription(d.description || ""),
+    poster: (d.coverImage && (d.coverImage.extraLarge || d.coverImage.large)) || "",
+    cover: d.bannerImage || (d.coverImage && (d.coverImage.extraLarge || d.coverImage.large)) || "",
+    score: Number.isFinite(score) ? score : null,
+    status: friendlyStatus(d.status),
+    type: d.format || null,
+    year: d.seasonYear != null ? Number(d.seasonYear) : (d.startDate && d.startDate.year) || null,
+    season: d.season || null,
+    duration: d.duration ? `${d.duration} min` : null,
+    rating: null,
     totalEpisodes: total,
-    genres,
+    genres: Array.isArray(d.genres) ? d.genres : [],
     studios,
     characters,
     recommendations,
     relations,
-    startedAiring: raw.startedAiring || null,
-    finishedAiring: raw.finishedAiring || null,
-    trailer:
-      raw.trailerId && raw.trailerSite === "youtube"
-        ? { id: raw.trailerId, site: raw.trailerSite, url: `https://www.youtube.com/watch?v=${raw.trailerId}` }
-        : null,
+    startedAiring: yearFromDate(d.startDate),
+    finishedAiring: yearFromDate(d.endDate),
+    trailer,
     episodes: episodeList,
   };
 }
 
+function yearFromDate(date) {
+  if (!date || !date.year) return null;
+  const mm = String(date.month || 1).padStart(2, "0");
+  const dd = String(date.day || 1).padStart(2, "0");
+  return `${date.year}-${mm}-${dd}`;
+}
+
+function heroFromMedia(m) {
+  if (!m) return null;
+  const id = canonicalId(m);
+  if (!/^\d+$/.test(id)) return null;
+  const title = mediaTitle(m);
+  if (!title) return null;
+  const fallback = (m.coverImage && (m.coverImage.extraLarge || m.coverImage.large)) || "";
+  const banner = m.bannerImage || fallback;
+  const score = m.averageScore != null ? Math.round(Number(m.averageScore)) / 10 : null;
+  return {
+    id,
+    title,
+    banner,
+    mobileBanner: banner,
+    logo: null,
+    description: cleanDescription(m.description || ""),
+    genres: Array.isArray(m.genres) ? m.genres : [],
+    score: Number.isFinite(score) ? score : null,
+    episodes: m.episodes != null ? Number(m.episodes) : null,
+    type: m.format || null,
+  };
+}
+
+function top10FromMedia(list) {
+  return (Array.isArray(list) ? list : [])
+    .map((m, i) => {
+      const card = mediaCard(m);
+      if (!card) return null;
+      return {
+        id: card.id,
+        title: card.title,
+        image: card.image,
+        rank: i + 1,
+        score: card.score,
+        type: card.type,
+      };
+    })
+    .filter(Boolean);
+}
+
+// -------------------------------------------------------------- Zoko
+
+const ZOKO_CONFIG_KEY = Buffer.from("otaku-embed-v1");
+
+/** Decode `<script>window.__P = "..."</script>` XOR/base64 config. */
+function decodeZokoConfig(html) {
+  const match = String(html || "").match(/window\.__P\s*=\s*["']([^"']+)["']/);
+  if (!match) return null;
+  try {
+    const raw = Buffer.from(match[1], "base64");
+    const out = Buffer.alloc(raw.length);
+    for (let i = 0; i < raw.length; i += 1) out[i] = raw[i] ^ ZOKO_CONFIG_KEY[i % ZOKO_CONFIG_KEY.length];
+    return JSON.parse(out.toString("utf8"));
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Map Zoko `languages[]` entries to normalized dub entries. */
+function parseZokoLanguages(languages) {
+  const out = [];
+  const seen = new Set();
+  for (const item of Array.isArray(languages) ? languages : []) {
+    if (!item || typeof item !== "object") continue;
+    const key = String(item.key || "").toLowerCase();
+    if (key === "sub" || key === "japanese") continue;
+    let lang = "";
+    if (key.startsWith("dub-")) lang = normLang(key.slice(4));
+    if (!lang || lang === "dub") lang = normLang(item.label || item.audio || "");
+    if (!lang || lang === "japanese" || lang === "sub") continue;
+    if (seen.has(lang)) continue;
+    seen.add(lang);
+    out.push({
+      key: lang,
+      label: item.label || langLabel(lang),
+      href: item.href ? String(item.href) : null,
+      audio: item.audio || null,
+      iso: iso2(lang),
+    });
+  }
+  return out;
+}
+
+function parseHlsAttributes(line) {
+  const out = {};
+  const re = /([A-Z0-9-]+)=("([^"]*)"|[^,]*)/g;
+  let m;
+  while ((m = re.exec(String(line)))) {
+    out[m[1]] = m[3] !== undefined ? m[3] : m[2];
+  }
+  return out;
+}
+
+/** Audio renditions from an HLS master playlist. */
+function parseHlsAudioRenditions(m3u8) {
+  const out = [];
+  const seen = new Set();
+  for (const line of String(m3u8 || "").split(/\r?\n/)) {
+    if (!/^#EXT-X-MEDIA:/i.test(line) || !/TYPE=AUDIO/i.test(line)) continue;
+    const attrs = parseHlsAttributes(line);
+    const raw = attrs.LANGUAGE || attrs.NAME || "";
+    const lang = normLang(raw);
+    if (!lang || lang === "multi" || seen.has(lang)) continue;
+    seen.add(lang);
+    out.push({
+      lang,
+      language: attrs.LANGUAGE || null,
+      name: attrs.NAME || langLabel(lang),
+      uri: attrs.URI || null,
+    });
+  }
+  return out;
+}
+
+// -------------------------------------------------------- AnimeSalt / Ravok
+
+const ANIMESALT_BASE = "https://animesalt.pw";
+
+function absoluteUrl(href, base = ANIMESALT_BASE) {
+  if (!href) return "";
+  try {
+    return new URL(href, base).href;
+  } catch (_) {
+    return "";
+  }
+}
+
+function parseAnimesaltSearch(html) {
+  const $ = cheerio.load(String(html || ""));
+  const out = [];
+  const seen = new Set();
+  $("article").each((_, el) => {
+    const $el = $(el);
+    const link =
+      $el.find('a[href*="/series/"]').first().attr("href") ||
+      $el.find("a.lnk-blk").first().attr("href") ||
+      "";
+    if (!link || !link.includes("/series/")) return;
+    const url = absoluteUrl(link).split("#")[0];
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    const title = squash($el.find(".entry-title").first().text()) || squash($el.find("img").first().attr("alt")) || "";
+    const image =
+      $el.find("img").first().attr("data-src") ||
+      $el.find("img").first().attr("src") ||
+      "";
+    const slug = (url.match(/\/series\/([^/]+)\/?$/) || [])[1] || "";
+    out.push({ url, slug, title, image: absoluteUrl(image, ANIMESALT_BASE) });
+  });
+  return out;
+}
+
+function parseAnimesaltSeries(html) {
+  const $ = cheerio.load(String(html || ""));
+  let postId = "";
+  const seasons = [];
+  const seen = new Set();
+  $(".season-btn").each((_, el) => {
+    const $el = $(el);
+    const pid = String($el.attr("data-post") || "").trim();
+    if (pid && !postId) postId = pid;
+    const season = Number($el.attr("data-season"));
+    if (!Number.isInteger(season) || season <= 0 || seen.has(season)) return;
+    const label = squash($el.text());
+    const range = label.match(/(\d+)\s*[-–]\s*(\d+)/);
+    const countMatch = label.match(/\((\d+)\)/);
+    let start = range ? Number(range[1]) : 1;
+    let end = range ? Number(range[2]) : null;
+    if (end == null && countMatch) end = start + Number(countMatch[1]) - 1;
+    if (end == null) end = start;
+    if (end < start) [start, end] = [end, start];
+    seen.add(season);
+    seasons.push({ season, start, end, count: end - start + 1, label });
+  });
+  if (!postId) {
+    const bodyClass = $("body").attr("class") || "";
+    postId = (bodyClass.match(/\bpostid-(\d+)\b/) || [])[1] || "";
+  }
+  seasons.sort((a, b) => a.season - b.season);
+  return { postId, seasons };
+}
+
+function parseAnimesaltSeasonEpisodes(html) {
+  const $ = cheerio.load(String(html || ""));
+  const out = [];
+  const seen = new Set();
+  const re = /\/episode\/([^/?#]+)-(\d+)x(\d+)\/?/i;
+  $("article").each((_, el) => {
+    const $el = $(el);
+    const href = $el.find('a[href*="/episode/"]').first().attr("href") || $el.find("a.lnk-blk").first().attr("href") || "";
+    const m = String(href).match(re);
+    const numText = squash($el.find(".num-epi").first().text());
+    let number = m ? Number(m[3]) : Number(numText);
+    if (!Number.isInteger(number) || number <= 0) return;
+    const url = absoluteUrl(href).split("#")[0];
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    const seasonInUrl = m ? Number(m[2]) : null;
+    // Prefer the absolute episode label when the season uses global numbering.
+    if (Number.isInteger(Number(numText)) && Number(numText) > 0) number = Number(numText);
+    out.push({
+      number,
+      seasonInUrl,
+      title: squash($el.find(".entry-title").first().text()) || null,
+      url,
+      thumbnail:
+        absoluteUrl($el.find("img").first().attr("data-src") || $el.find("img").first().attr("src") || "", ANIMESALT_BASE) || null,
+    });
+  });
+  return out;
+}
+
+function parseAnimesaltEpisode(html) {
+  const $ = cheerio.load(String(html || ""));
+  const iframes = [];
+  $("iframe").each((_, el) => {
+    const $el = $(el);
+    const src =
+      $el.attr("src") ||
+      $el.attr("data-src") ||
+      $el.attr("data-lazy-src") ||
+      "";
+    if (src) iframes.push(src);
+  });
+  let ravokHash = null;
+  for (const src of iframes) {
+    const m = src.match(/ravok\.buzz\/(?:video|embed)\/([a-zA-Z0-9]+)/);
+    if (m) {
+      ravokHash = m[1];
+      break;
+    }
+  }
+  let abyssData = null;
+  const abyssIframe = iframes.find((src) => /player\.php\?data=/.test(src));
+  if (abyssIframe) {
+    try {
+      const u = new URL(abyssIframe, ANIMESALT_BASE);
+      abyssData = decodeURIComponent(u.searchParams.get("data") || "");
+    } catch (_) {
+      abyssData = null;
+    }
+  }
+  return { iframes, ravokHash, abyssData };
+}
+
+// ------------------------------------------------------ subtitles/timings
+
+function mapSubtitles(list, fallbackLang) {
+  const out = [];
+  const seen = new Set();
+  for (const s of Array.isArray(list) ? list : []) {
+    if (!s) continue;
+    const url = typeof s === "string" ? s : s.url || s.file || s.src || "";
+    if (!url || !/^https?:\/\//i.test(url)) continue;
+    const rawLang = typeof s === "object" ? s.lang || s.language || s.label || "" : "";
+    const rawLabel = String(
+      (typeof s === "object" && (s.label || s.name || s.lang)) || fallbackLang || "Subtitle"
+    );
+    const label = rawLabel.replace(/\s+/g, " ").trim();
+    const lang = (normLang(rawLang) || String(rawLang) || "").toLowerCase();
+    const key = label.toLowerCase() + "|" + url;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      label,
+      lang,
+      url,
+      default: Boolean(typeof s === "object" && s.default),
+    });
+  }
+  out.sort((a, b) => {
+    const ae = /^english/i.test(a.label) || a.lang === "english" || a.lang === "en" ? 0 : 1;
+    const be = /^english/i.test(b.label) || b.lang === "english" || b.lang === "en" ? 0 : 1;
+    return ae - be;
+  });
+  return out.slice(0, 30);
+}
+
+function mapTiming(t) {
+  if (!t || typeof t !== "object") return null;
+  const start = Number(t.start);
+  const end = Number(t.end);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+  return { start, end };
+}
+
 module.exports = {
   GENRES,
+  HENTAI_GENRE,
+  ADULT_GENRE_NAME,
+  LANG_ALIASES,
+  LANG_LABELS,
+  LANG_ORDER,
+  normLang,
+  langLabel,
+  iso2,
   squash,
-  imageFrom,
-  parseCard,
-  parseCards,
-  parseHero,
-  parseCatalog,
-  parseBrowse,
-  parseSearch,
+  decodeEntities,
+  cleanDescription,
+  normalizeSearchText,
+  titleBase,
+  canonicalId,
+  isFallbackId,
+  anilistIdFromFallback,
+  FALLBACK_ID_OFFSET,
+  friendlyStatus,
+  mediaTitle,
+  mediaCard,
   normalizeAnime,
+  heroFromMedia,
+  top10FromMedia,
+  decodeZokoConfig,
+  parseZokoLanguages,
+  parseHlsAttributes,
+  parseHlsAudioRenditions,
+  ANIMESALT_BASE,
+  absoluteUrl,
+  parseAnimesaltSearch,
+  parseAnimesaltSeries,
+  parseAnimesaltSeasonEpisodes,
+  parseAnimesaltEpisode,
+  mapSubtitles,
+  mapTiming,
 };

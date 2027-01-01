@@ -1,54 +1,200 @@
 /**
  * Catalog services: home, browse, search, anime details + episodes.
- * Everything is backed by the public AniVault catalog with short TTL caches.
+ * Metadata comes directly from the public AniList GraphQL API.
+ * Canonical numeric ids are MAL ids when available (else 900000000 + AniList id),
+ * so stream providers can resolve with the catalog id directly.
  */
 
-const { avText, avJson, cached, withDeadline, UpstreamError } = require("./upstream");
+const { httpJson, cached, UpstreamError } = require("./upstream");
 const {
   GENRES,
-  squash,
-  parseHero,
-  parseCatalog,
-  parseBrowse,
-  parseCards,
+  HENTAI_GENRE,
+  ADULT_GENRE_NAME,
+  FALLBACK_ID_OFFSET,
+  isFallbackId,
+  anilistIdFromFallback,
+  mediaCard,
+  heroFromMedia,
+  top10FromMedia,
   normalizeAnime,
 } = require("./parsers");
-const cheerio = require("cheerio");
 
-const SORTS = new Set(["trending", "popular"]);
+const ANILIST_URL = "https://graphql.anilist.co";
+const SORTS = new Set(["trending", "popular", "top_rated", "score", "newest", "title"]);
 const DEFAULT_SEED = "kurov1";
+const GENRE_BY_ID = new Map(GENRES.map((g) => [g.id, g.name]));
 
-function suggestionsToCards(list) {
-  if (!Array.isArray(list)) return [];
-  return list
-    .map((it) => {
-      const id = String(it.shortId || it.id || "");
-      if (!/^\d+$/.test(id)) return null;
-      const scoreNum = it.score != null ? Number(it.score) : null;
-      return {
-        id,
-        title: it.title || "",
-        image: it.image || "",
-        type: it.type || null,
-        year: it.year != null ? Number(it.year) : null,
-        episodes: it.episodes != null ? Number(it.episodes) : null,
-        score: Number.isFinite(scoreNum) ? scoreNum : null,
-        audio: Array.isArray(it.audio) ? it.audio : [],
-      };
-    })
-    .filter(Boolean);
+const CARD_FIELDS = `
+  id
+  idMal
+  title { romaji english native }
+  coverImage { large extraLarge }
+  averageScore
+  format
+  seasonYear
+  episodes
+`;
+
+const ANIME_MEDIA_TYPES = new Set(["TV", "TV_SHORT", "MOVIE", "OVA", "ONA", "SPECIAL", "MUSIC"]);
+const TYPE_ALIASES = {
+  TV: "TV",
+  TV_SHORT: "TV_SHORT",
+  MOVIE: "MOVIE",
+  FILM: "MOVIE",
+  OVA: "OVA",
+  ONA: "ONA",
+  SPECIAL: "SPECIAL",
+  MUSIC: "MUSIC",
+};
+
+async function anilist(query, variables = {}) {
+  let payload;
+  try {
+    payload = await httpJson(ANILIST_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ query, variables }),
+      timeout: 11000,
+      retries: 1,
+      retryDelay: 900,
+    });
+  } catch (err) {
+    if (err instanceof UpstreamError) throw err;
+    throw new UpstreamError("AniList metadata request failed", 503);
+  }
+  if (payload && Array.isArray(payload.errors) && payload.errors.length) {
+    const msg = payload.errors.map((e) => e && e.message).filter(Boolean).join("; ");
+    throw new UpstreamError(`AniList error: ${msg}`, 502);
+  }
+  if (!payload || !payload.data) throw new UpstreamError("AniList returned no data", 502);
+  return payload.data;
 }
 
-function mergeCards(primary, extra) {
-  const seen = new Set(primary.map((c) => c.id));
-  const out = primary.slice();
-  for (const c of extra) {
-    if (seen.has(c.id)) continue;
-    seen.add(c.id);
-    const existing = primary.find((p) => p.id === c.id);
-    out.push(existing || c);
+function currentSeason(date = new Date()) {
+  const month = date.getUTCMonth() + 1;
+  const year = date.getUTCFullYear();
+  let season = "WINTER";
+  if (month >= 4 && month <= 6) season = "SPRING";
+  else if (month >= 7 && month <= 9) season = "SUMMER";
+  else if (month >= 10) season = "FALL";
+  return { season, year };
+}
+
+function seasonTitle(season) {
+  switch (season) {
+    case "SPRING": return "Spring";
+    case "SUMMER": return "Summer";
+    case "FALL": return "Fall";
+    default: return "Winter";
+  }
+}
+
+function cardsFromMedia(list, limit) {
+  const out = [];
+  const seen = new Set();
+  for (const media of Array.isArray(list) ? list : []) {
+    const card = mediaCard(media);
+    if (!card || seen.has(card.id)) continue;
+    seen.add(card.id);
+    out.push(card);
+    if (limit && out.length >= limit) break;
   }
   return out;
+}
+
+function resolveFilterId(raw) {
+  const id = String(raw || "").trim();
+  const byId = GENRE_BY_ID.get(id);
+  if (byId) return { id, name: byId };
+  const found = GENRES.find((g) => g.name.toLowerCase() === id.toLowerCase());
+  return found ? { id: found.id, name: found.name } : null;
+}
+
+// --------------------------------------------------------------- home
+
+async function getHome() {
+  return cached("home:v1", 10 * 60 * 1000, async () => {
+    const { season, year } = currentSeason();
+    const query = `
+      query ($season: MediaSeason, $seasonYear: Int) {
+        trending: Page(page: 1, perPage: 16) {
+          media(sort: TRENDING_DESC, type: ANIME, isAdult: false) {
+            ${CARD_FIELDS}
+            bannerImage
+            description(asHtml: false)
+            genres
+          }
+        }
+        popular: Page(page: 1, perPage: 12) {
+          media(sort: POPULARITY_DESC, type: ANIME, isAdult: false) { ${CARD_FIELDS} }
+        }
+        thisSeason: Page(page: 1, perPage: 12) {
+          media(sort: POPULARITY_DESC, type: ANIME, isAdult: false, season: $season, seasonYear: $seasonYear) { ${CARD_FIELDS} }
+        }
+        topRated: Page(page: 1, perPage: 12) {
+          media(sort: SCORE_DESC, type: ANIME, isAdult: false) { ${CARD_FIELDS} }
+        }
+        action: Page(page: 1, perPage: 12) {
+          media(sort: POPULARITY_DESC, type: ANIME, isAdult: false, genre: "Action") { ${CARD_FIELDS} }
+        }
+        romance: Page(page: 1, perPage: 12) {
+          media(sort: POPULARITY_DESC, type: ANIME, isAdult: false, genre: "Romance") { ${CARD_FIELDS} }
+        }
+        hentai: Page(page: 1, perPage: 14) {
+          media(sort: POPULARITY_DESC, type: ANIME, isAdult: true, genre: "${ADULT_GENRE_NAME}") { ${CARD_FIELDS} }
+        }
+      }`;
+
+    const data = await anilist(query, { season, seasonYear: year });
+    const trending = (data.trending && data.trending.media) || [];
+    const popular = (data.popular && data.popular.media) || [];
+    const thisSeason = (data.thisSeason && data.thisSeason.media) || [];
+    const topRated = (data.topRated && data.topRated.media) || [];
+    const action = (data.action && data.action.media) || [];
+    const romance = (data.romance && data.romance.media) || [];
+    const hentai = (data.hentai && data.hentai.media) || [];
+
+    const hero = trending
+      .slice()
+      .sort((a, b) => Number(Boolean(b.bannerImage)) - Number(Boolean(a.bannerImage)))
+      .map(heroFromMedia)
+      .filter(Boolean)
+      .slice(0, 6);
+
+    const top10 = top10FromMedia(popular).slice(0, 10);
+
+    const sections = [];
+    const addSection = (id, title, media, seeAll, limit = 14) => {
+      const items = cardsFromMedia(media, limit);
+      if (!items.length) return;
+      sections.push({ id, title, items, seeAll });
+    };
+
+    addSection("row-trending", "Trending now", trending, { sort: "trending" });
+    addSection(
+      "row-popular-season",
+      `Popular this ${seasonTitle(season).toLowerCase()}`,
+      thisSeason,
+      { sort: "popular" }
+    );
+    addSection("row-alltime", "All-time popular", popular, { sort: "popular" });
+    addSection("row-toprated", "Top rated", topRated, { sort: "popular" });
+    addSection("row-action", "Action", action, { sort: "popular", genres: ["1"] });
+    addSection("row-romance", "Romance", romance, { sort: "popular", genres: ["14"] });
+    addSection(
+      "row-hentai",
+      "Hentai (18+)",
+      hentai,
+      { sort: "popular", genres: [HENTAI_GENRE] },
+      14
+    );
+
+    if (!hero.length && !top10.length && !sections.length) {
+      throw new UpstreamError("AniList home returned no content", 503);
+    }
+
+    return { hero, sections, top10, genres: GENRES };
+  });
 }
 
 // --------------------------------------------------------------- browse
@@ -57,143 +203,105 @@ async function getBrowse(params = {}) {
   const sort = SORTS.has(String(params.sort || "").toLowerCase())
     ? String(params.sort).toLowerCase()
     : "trending";
-  const page = Math.max(1, Math.min(500, Number(params.page) || 1));
+  const page = Math.max(1, Math.min(200, Number(params.page) || 1));
   const seed = params.seed ? String(params.seed).slice(0, 24) : DEFAULT_SEED;
 
-  let genres = params.genres || params.genre || [];
-  if (!Array.isArray(genres)) genres = [genres];
-  genres = genres
-    .flatMap((g) => String(g).split(","))
-    .map((g) => g.trim())
-    .filter((g) => /^\d+$/.test(g) && GENRES.some((x) => x.id === g));
-  genres = [...new Set(genres)].sort((a, b) => Number(a) - Number(b));
+  let rawGenres = params.genres || params.genre || [];
+  if (!Array.isArray(rawGenres)) rawGenres = [rawGenres];
+  const parsedGenres = [];
+  for (const raw of rawGenres.flatMap((g) => String(g).split(","))) {
+    const resolved = resolveFilterId(raw);
+    if (resolved && !parsedGenres.some((g) => g.id === resolved.id)) parsedGenres.push(resolved);
+  }
+  parsedGenres.sort((a, b) => Number(a.id) - Number(b.id));
+  const genreIds = parsedGenres.map((g) => g.id);
+  const genreNames = parsedGenres.map((g) => g.name);
 
-  const type = String(params.type || "").trim();
-  const year = /^\d{4}$/.test(String(params.year || "")) ? String(params.year) : "";
+  const rawType = String(params.type || "").trim().toUpperCase();
+  const type = ANIME_MEDIA_TYPES.has(TYPE_ALIASES[rawType]) ? TYPE_ALIASES[rawType] : null;
+  const year = /^\d{4}$/.test(String(params.year || "")) ? Number(params.year) : null;
   const q = String(params.q || "").trim().slice(0, 80);
 
-  const qs = new URLSearchParams();
-  qs.set("sort", sort);
-  qs.set("seed", seed);
-  qs.set("page", String(page));
-  for (const g of genres) qs.append("genres[]", g);
-  if (type) qs.set("type", type);
-  if (year) qs.set("year", year);
-  if (q) qs.set("q", q);
+  // Selecting the Hentai genre switches the query to adult titles; every other
+  // browse/search request stays SFW.
+  const adult = genreIds.includes(HENTAI_GENRE);
+  const sortMap = {
+    trending: ["TRENDING_DESC", "POPULARITY_DESC"],
+    popular: ["POPULARITY_DESC", "SCORE_DESC"],
+    top_rated: ["SCORE_DESC", "POPULARITY_DESC"],
+    score: ["SCORE_DESC", "POPULARITY_DESC"],
+    newest: ["START_DATE_DESC", "POPULARITY_DESC"],
+    title: ["TITLE_ROMAJI"],
+  };
 
-  const key = `browse:${qs.toString()}`;
+  const key = `browse:${JSON.stringify({ sort, page, genreIds, type, year, q, adult })}`;
   return cached(key, 10 * 60 * 1000, async () => {
-    const html = await avText(`/browse?${qs.toString()}`, { timeout: 12000 });
-    const parsed = parseBrowse(html);
-    return {
-      items: parsed.items,
+    const query = `
+      query ($page: Int, $perPage: Int, $sort: [MediaSort], $genres: [String], $format: MediaFormat, $year: Int, $search: String, $isAdult: Boolean) {
+        Page(page: $page, perPage: $perPage) {
+          pageInfo { hasNextPage lastPage total }
+          media(
+            sort: $sort,
+            genre_in: $genres,
+            type: ANIME,
+            format: $format,
+            seasonYear: $year,
+            search: $search,
+            isAdult: $isAdult
+          ) { ${CARD_FIELDS} }
+        }
+      }`;
+
+    const variables = {
       page,
-      hasNext: parsed.hasNext,
-      maxPage: parsed.maxPage,
+      perPage: 30,
+      sort: sortMap[sort] || sortMap.trending,
+      isAdult: adult,
+    };
+    if (genreNames.length) variables.genres = genreNames;
+    if (type) variables.format = type;
+    if (year) variables.year = year;
+    if (q) variables.search = q;
+
+    const data = await anilist(query, variables);
+    const pageData = (data && data.Page) || {};
+    const pageInfo = pageData.pageInfo || {};
+    const items = cardsFromMedia(pageData.media, 30);
+    const lastPage = Number(pageInfo.lastPage) || page;
+    return {
+      items,
+      page,
+      hasNext: Boolean(pageInfo.hasNextPage),
+      maxPage: Math.max(page, lastPage),
       sort,
       seed,
-      genres,
+      genres: genreIds,
       type: type || null,
-      year: year ? Number(year) : null,
+      year: year || null,
       q: q || null,
     };
   });
 }
 
-// ----------------------------------------------------------------- home
-
-async function getHome() {
-  return cached("home:v4", 10 * 60 * 1000, async () => {
-    // Keep the fan-out small: AniVault rate-limits bursts from one IP.
-    const [homeRes, catRes, trendingRes] = await Promise.allSettled([
-      avText("/", { timeout: 12000 }),
-      avJson("/api/home/catalog", { timeout: 12000 }),
-      getBrowse({ sort: "trending", seed: "kurohome1" }),
-    ]);
-
-    if (
-      homeRes.status === "rejected" &&
-      catRes.status === "rejected" &&
-      trendingRes.status === "rejected"
-    ) {
-      throw catRes.reason || homeRes.reason || new UpstreamError("Home upstream unavailable", 503);
-    }
-
-    const hero = homeRes.status === "fulfilled" ? parseHero(homeRes.value) : [];
-    const catalog =
-      catRes.status === "fulfilled"
-        ? parseCatalog(catRes.value)
-        : { sections: [], top10: [] };
-
-    // Prefer wide banner artwork for app playback / headers.
-    const heroOut = hero.map((h) => ({
-      id: h.id,
-      title: h.title,
-      banner: h.desktopBanner || h.banner,
-      mobileBanner: h.banner,
-      logo: h.logo,
-      description: h.description,
-      genres: h.genres,
-      score: h.score,
-      episodes: h.episodes,
-      type: h.type,
-    }));
-
-    const sections = catalog.sections.map((s) => ({
-      ...s,
-      seeAll: s.id === "row-popular" ? { sort: "popular" } : { sort: "trending" },
-    }));
-
-    const seen = new Set();
-    for (const s of sections) for (const c of s.items) seen.add(c.id);
-    for (const h of catalog.top10) seen.add(String(h.id));
-
-    const addRow = (id, title, result, seeAll, dedupe) => {
-      if (result.status !== "fulfilled" || !result.value.items.length) return;
-      let items = result.value.items;
-      if (dedupe) items = items.filter((c) => !seen.has(c.id));
-      if (items.length < 6) return;
-      for (const c of items) seen.add(c.id);
-      sections.push({ id, title, items: items.slice(0, 20), seeAll });
-    };
-    addRow("row-trending", "Trending now", trendingRes, { sort: "trending" }, true);
-
-    if (!heroOut.length && !sections.length && !catalog.top10.length) {
-      // Never cache/serve a blank home page as a successful response.
-      throw new UpstreamError("AniVault home returned no content", 503);
-    }
-
-    return { hero: heroOut, sections, top10: catalog.top10, genres: GENRES };
-  });
-}
-
 // --------------------------------------------------------------- search
+
+async function searchAnime(queryText, perPage) {
+  const query = `
+    query ($search: String, $perPage: Int) {
+      Page(page: 1, perPage: $perPage) {
+        media(search: $search, type: ANIME, isAdult: false, sort: SEARCH_MATCH) { ${CARD_FIELDS} }
+      }
+    }`;
+  const data = await anilist(query, { search: queryText, perPage });
+  return cardsFromMedia((data.Page && data.Page.media) || [], perPage);
+}
 
 async function getSearch(q) {
   const query = String(q || "").trim().slice(0, 80);
   if (!query) return { query: "", results: [] };
-
   return cached(`search:${query.toLowerCase()}`, 5 * 60 * 1000, async () => {
-    const [pageRes, suggestRes] = await Promise.allSettled([
-      avText(`/search?q=${encodeURIComponent(query)}`, { timeout: 12000 }),
-      avJson(`/api/search_suggest.php?q=${encodeURIComponent(query)}`, { timeout: 10000 }),
-    ]);
-
-    let cards = [];
-    if (pageRes.status === "fulfilled") {
-      try {
-        cards = parseCards(cheerio.load(pageRes.value));
-      } catch (_) {
-        cards = [];
-      }
-    }
-    if (suggestRes.status === "fulfilled") {
-      cards = mergeCards(cards, suggestionsToCards(suggestRes.value));
-    }
-    if (!cards.length && pageRes.status === "rejected" && suggestRes.status === "rejected") {
-      throw new UpstreamError("Search upstream unavailable", 503);
-    }
-    return { query, results: cards };
+    const results = await searchAnime(query, 24);
+    return { query, results };
   });
 }
 
@@ -201,30 +309,168 @@ async function getSuggest(q) {
   const query = String(q || "").trim().slice(0, 80);
   if (!query) return { query: "", results: [] };
   return cached(`suggest:${query.toLowerCase()}`, 10 * 60 * 1000, async () => {
-    const list = await avJson(`/api/search_suggest.php?q=${encodeURIComponent(query)}`, { timeout: 8000 });
-    return { query, results: suggestionsToCards(list) };
+    const results = await searchAnime(query, 10);
+    return { query, results };
   });
 }
 
 // ---------------------------------------------------------------- anime
 
-async function getAnime(id) {
-  if (!/^\d+$/.test(String(id))) return null;
-  const key = `anime:${id}`;
-  return cached(key, 15 * 60 * 1000, async () => {
-    const [detailRes, episodesRes] = await Promise.allSettled([
-      avJson(`/api/hoshika/anime/${id}`, { timeout: 12000 }),
-      withDeadline(avJson(`/api/hoshika/anime/${id}/episodes`, { timeout: 12000 }), 12000, null),
-    ]);
-    if (detailRes.status !== "fulfilled") {
-      const err = detailRes.reason;
-      if (err && err.status === 404) return null;
-      throw err;
+const DETAIL_QUERY = `
+  query ($idMal: Int, $id: Int) {
+    Media(idMal: $idMal, id: $id, type: ANIME) {
+      id
+      idMal
+      isAdult
+      title { romaji english native }
+      synonyms
+      description(asHtml: false)
+      coverImage { large extraLarge }
+      bannerImage
+      genres
+      averageScore
+      status
+      format
+      seasonYear
+      season
+      duration
+      episodes
+      studios { edges { isMain node { name } } }
+      trailer { id site }
+      startDate { year month day }
+      endDate { year month day }
+      nextAiringEpisode { episode airingAt }
+      relations {
+        edges {
+          relationType
+          node {
+            ${CARD_FIELDS}
+            type
+          }
+        }
+      }
+      recommendations(perPage: 12, sort: RATING_DESC) {
+        nodes {
+          mediaRecommendation { ${CARD_FIELDS} }
+        }
+      }
+      characters(perPage: 14, sort: [ROLE, RELEVANCE]) {
+        edges {
+          role
+          node { name { full native } image { large medium } }
+          voiceActors(language: JAPANESE) { name { full } }
+        }
+      }
     }
-    const payload = detailRes.value;
-    if (!payload || payload.ok === false || !payload.data) return null;
-    return normalizeAnime(payload, episodesRes.status === "fulfilled" ? episodesRes.value : null);
-  });
+  }`;
+
+function detailVariables(id) {
+  const numId = Number(id);
+  if (isFallbackId(id)) {
+    const anilistId = anilistIdFromFallback(id);
+    return anilistId ? { id: anilistId } : null;
+  }
+  return Number.isInteger(numId) && numId > 0 ? { idMal: numId } : null;
+}
+
+async function getAnime(id) {
+  const sid = String(id || "");
+  if (!/^\d+$/.test(sid)) return null;
+  const variables = detailVariables(sid);
+  if (!variables) return null;
+  return cached(
+    `anime:${sid}`,
+    15 * 60 * 1000,
+    async () => {
+      const data = await anilist(DETAIL_QUERY, variables);
+      if (!data || !data.Media) return null;
+      return normalizeAnime(data.Media);
+    },
+    { cacheNull: true }
+  );
+}
+
+/**
+ * Lightweight metadata used by the stream resolver (MAL id, titles, synonyms
+ * and relation hints). Cached for 6 hours.
+ */
+const META_QUERY = `
+  query ($idMal: Int, $id: Int) {
+    Media(idMal: $idMal, id: $id, type: ANIME) {
+      id
+      idMal
+      isAdult
+      title { romaji english native }
+      synonyms
+      episodes
+      format
+      seasonYear
+      season
+      startDate { year month day }
+      relations {
+        edges {
+          relationType
+          node {
+            id
+            idMal
+            type
+            title { romaji english native }
+            episodes
+            format
+            seasonYear
+            startDate { year month day }
+          }
+        }
+      }
+    }
+  }`;
+
+async function getAnimeMeta(id) {
+  const sid = String(id || "");
+  if (!/^\d+$/.test(sid)) return null;
+  const variables = detailVariables(sid);
+  if (!variables) return null;
+  return cached(
+    `meta:${sid}`,
+    6 * 60 * 60 * 1000,
+    async () => {
+      const data = await anilist(META_QUERY, variables);
+      const m = data && data.Media;
+      if (!m) return null;
+      const canonical = m.idMal != null ? String(m.idMal) : String(FALLBACK_ID_OFFSET + Number(m.id));
+      const relationEdges = (m.relations && Array.isArray(m.relations.edges) ? m.relations.edges : [])
+        .filter((e) => e && e.node && e.node.type === "ANIME")
+        .map((e) => ({
+          relation: e.relationType,
+          id: e.node.idMal != null ? String(e.node.idMal) : String(FALLBACK_ID_OFFSET + Number(e.node.id)),
+          anilistId: e.node.id,
+          malId: e.node.idMal != null ? Number(e.node.idMal) : null,
+          title: e.node.title || {},
+          episodes: e.node.episodes != null ? Number(e.node.episodes) : null,
+          format: e.node.format || null,
+          year: e.node.seasonYear || (e.node.startDate && e.node.startDate.year) || null,
+        }));
+      return {
+        id: canonical,
+        anilistId: m.id,
+        malId: m.idMal != null ? String(m.idMal) : null,
+        isAdult: Boolean(m.isAdult),
+        titles: {
+          romaji: (m.title && m.title.romaji) || null,
+          english: (m.title && m.title.english) || null,
+          native: (m.title && m.title.native) || null,
+        },
+        synonyms: Array.isArray(m.synonyms) ? m.synonyms : [],
+        episodes: m.episodes != null ? Number(m.episodes) : null,
+        format: m.format || null,
+        seasonYear: m.seasonYear || (m.startDate && m.startDate.year) || null,
+        season: m.season || null,
+        startDate: m.startDate || null,
+        relations: relationEdges,
+      };
+    },
+    { cacheNull: true }
+  );
 }
 
 function getGenres() {
@@ -238,6 +484,8 @@ module.exports = {
   getSearch,
   getSuggest,
   getAnime,
+  getAnimeMeta,
   getGenres,
-  suggestionsToCards,
+  searchAnime,
+  _private: { currentSeason, resolveFilterId, anilist },
 };

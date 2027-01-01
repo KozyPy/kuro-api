@@ -1,6 +1,7 @@
 const express = require("express");
 const cors = require("cors");
 const { getHome, getBrowse, getSearch, getSuggest, getAnime, getGenres } = require("./catalog");
+const { HENTAI_GENRE } = require("./parsers");
 const { getStream } = require("./stream");
 
 const app = express();
@@ -30,16 +31,17 @@ app.get("/", (req, res) => {
   res.json({
     name: "Kuro API",
     version: "1.0.0",
-    description: "Catalog, metadata and multi-language direct MP4/HLS stream resolver for the Kuro Android app.",
+    description: "Catalog, metadata and multi-language HLS stream resolver for the Kuro Android app.",
     endpoints: [
       "GET /api/health",
       "GET /api/home",
       "GET /api/browse?sort=trending&genres=1,14&type=TV&year=2024&page=1&seed=kurov1",
+      "GET /api/hentai?page=1",
       "GET /api/search?q=naruto",
       "GET /api/suggest?q=naruto",
       "GET /api/anime/:id",
-      "GET /api/stream?id=30350&ep=410&audio=sub&lang=japanese",
-      "GET /api/stream?id=30350&ep=410&audio=dub&lang=hindi",
+      "GET /api/stream?id=20&ep=1&audio=sub&lang=japanese",
+      "GET /api/stream?id=20&ep=1&audio=dub&lang=hindi",
       "GET /api/genres",
     ],
   });
@@ -70,6 +72,15 @@ app.get(
   "/api/browse",
   wrap(async (req, res) => {
     const data = await getBrowse(req.query || {});
+    res.setHeader("Cache-Control", "public, s-maxage=600, stale-while-revalidate=1800");
+    res.json(data);
+  })
+);
+
+app.get(
+  "/api/hentai",
+  wrap(async (req, res) => {
+    const data = await getBrowse({ ...(req.query || {}), genres: HENTAI_GENRE });
     res.setHeader("Cache-Control", "public, s-maxage=600, stale-while-revalidate=1800");
     res.json(data);
   })
@@ -108,7 +119,7 @@ app.get(
 app.get(
   "/api/stream",
   wrap(async (req, res) => {
-    const id = req.query.id || req.query.anime || req.query.hoshikaId;
+    const id = req.query.id || req.query.anime;
     const ep = req.query.ep || req.query.episode;
     if (!id || !ep) {
       return res.status(400).json({ error: "Missing required query params: id and ep" });

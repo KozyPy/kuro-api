@@ -2,41 +2,65 @@
 
 Backend for the **Kuro** Android anime streaming app. It exposes a clean JSON API for
 catalog browsing, anime metadata + episode lists, and aggregated **multi-language**
-stream resolution (direct MP4 + HLS, with subtitles and skip-intro markers).
+stream resolution (HLS with per-language audio tracks, subtitles and skip intro/outro
+markers).
 
 ```
 GET /api/health
 GET /api/home
 GET /api/browse?sort=trending|popular&genres=1,14&type=TV&year=2024&page=1&seed=kurov1
+GET /api/hentai?page=1
 GET /api/search?q=naruto
 GET /api/suggest?q=one%20piece
 GET /api/anime/:id
-GET /api/stream?id=30350&ep=410&audio=sub&lang=japanese[&mal=1735]
-GET /api/stream?id=30350&ep=410&audio=dub&lang=hindi
+GET /api/stream?id=20&ep=1&audio=sub&lang=japanese
+GET /api/stream?id=20&ep=1&audio=dub&lang=hindi
 GET /api/genres
 ```
 
+## Own backend (no third-party aggregator)
+
+- **Catalog + metadata:** public [AniList GraphQL](https://graphql.anilist.co) API, cached
+  in memory for 5–15 minutes per serverless instance.
+- **Streams:** direct resolvers against public streaming sites — no third-party
+  aggregator is involved.
+- **Canonical ids:** numeric MAL ids when AniList has one (`idMal`), otherwise
+  `900000000 + AniList id`. All ids are numeric strings, matching the Android models.
+
+### Hentai section
+
+- The home response includes an **`Hentai (18+)`** row (`row-hentai`), and its `seeAll`
+  filter opens browse with genre id `21`.
+- `GET /api/browse?genres=21` and `GET /api/hentai` return adult titles from AniList
+  (`isAdult: true`, genre `Hentai`).
+- Every other home/browse/search query stays SFW (`isAdult: false`).
+- Stream resolvers use the same episode endpoints; episodes without a source on the
+  upstream sites simply return an empty `sources` list.
+
+### Genres
+
+`/api/genres` keeps the existing numeric ids (`1` = Action … `21` = Hentai) so the
+Android app can keep sending `genres=1,14`; the backend maps them to AniList genre names.
+
 ## Stream resolution
 
-`/api/stream` fans out to multiple public providers in parallel (with per-probe
-timeouts and a hard 9.5s ceiling) and returns a ranked `sources` list:
+`/api/stream` resolves sources in parallel with per-provider timeouts:
 
-| id | kind | source |
-| --- | --- | --- |
-| `hydrax` | MP4 | Hydrax direct CDN |
-| `flux` | MP4 | Cloud MP4 (Aliyun OSS) |
-| `void` | MP4 | AnimeHeaven (via proxy) |
-| `zen` | HLS | MegaPlay master playlist (proxy) |
-| `zenx` | HLS | ZokoAnime master playlist (proxy) |
-| `nova` | HLS | ReAnime HD-2 |
-| `kage` | HLS | ReAnime H-SUB (sub only) |
-| `puls` | HLS/MP4 | AnimeSalt Japanese / English / Hindi / Tamil / Telugu / Malayalam / Kannada / Bengali … |
+| id | kind | provider | notes |
+| --- | --- | --- | --- |
+| `puls` | HLS | AnimeSalt → Ravok | One master playlist with `#EXT-X-MEDIA` audio renditions for every available language (Japanese, English, Hindi, Tamil, Telugu, Malayalam, Kannada, Bengali …). Plays directly without special headers. |
+| `zoko-*` | HLS | ZokoAnime | Direct sub / English-dub HLS with subtitles and intro/outro markers. Multi-audio dub masters that require a `Referer` are skipped because the Android client cannot send custom headers. |
 
-Each source includes `url` (directly playable), `kind` (`mp4` or `hls`), `subtitles`
-(WebVTT proxy URLs), `intro` / `outro` (`{start,end}` seconds when available) and a
-`language` key. The response also carries `languages` — the audio tabs available for
-that episode (English always, plus every AnimeSalt dub language such as Hindi, Tamil,
-Telugu, Malayalam, Kannada, Bengali).
+AniList splits seasons into separate catalog entries while AnimeSalt groups them under
+one series with season tabs. The resolver matches the series by title, maps the catalog
+episode to the right AnimeSalt season using AniList prequel relations (plus
+global-numbered range and episode-count fallbacks), then extracts the Ravok video hash
+from the episode page.
+
+Each source includes `url` (directly playable), `kind`, `subtitles`, `intro` / `outro`
+(`{start,end}` seconds when available) and a `language` key. The response also carries
+`languages` — the dub tabs available for that episode (English always, plus every
+AnimeSalt dub language such as Hindi, Tamil, Telugu, Malayalam, Kannada, Bengali).
 
 Stream URLs are cached for only 35 seconds because signed links expire. Catalog and
 metadata endpoints are cached in-memory for 5–15 minutes per serverless instance.
