@@ -18,6 +18,7 @@ GET /api/stream?id=20&ep=1&audio=dub&lang=hindi
 GET /api/genres
 GET /api/movies?page=1
 GET /api/movie/977486567826752424
+GET /api/update
 GET /api/telemetry/install
 GET /api/telegram/status
 ```
@@ -38,8 +39,9 @@ GET /api/telegram/status
 - `GET /api/browse?genres=21` and `GET /api/hentai` return adult titles from AniList
   (`isAdult: true`, genre `Hentai`).
 - Every other home/browse/search query stays SFW (`isAdult: false`).
-- Stream resolvers use the same episode endpoints; episodes without a source on the
-  upstream sites simply return an empty `sources` list.
+- Adult stream resolution combines ZokoAnime and Hentaimama (direct signed HLS +
+  MP4 mirrors). Episodes without a source on the upstream sites simply return an
+  empty `sources` list.
 
 ### Genres
 
@@ -68,6 +70,7 @@ Android app can keep sending `genres=1,14`; the backend maps them to AniList gen
 | --- | --- | --- | --- |
 | `puls` | HLS | AnimeSalt → Ravok | One master playlist with `#EXT-X-MEDIA` audio renditions for every available language (Japanese, English, Hindi, Tamil, Telugu, Malayalam, Kannada, Bengali …). Plays directly without special headers. Because Ravok binds the signed URL to the requesting IP, the API returns `resolver: "ravok"` + `hash` and the Kuro app calls Ravok's `getVideo` itself to get a device-bound `url`. |
 | `zoko-*` | HLS | ZokoAnime | Direct sub / English-dub HLS with subtitles and intro/outro markers. Multi-audio dub masters that require a `Referer` are skipped because the Android client cannot send custom headers. |
+| `hm-hls`, `hm-mp4` | HLS / MP4 | Hentaimama | Adult titles only. Japanese audio with burned-in subs; direct signed HLS master plus 1080p MP4 fallback. Signed URLs last about an hour and are refreshed per resolution. |
 
 AniList splits seasons into separate catalog entries while AnimeSalt groups them under
 one series with season tabs. The resolver matches the series by title, maps the catalog
@@ -82,6 +85,13 @@ AnimeSalt dub language such as Hindi, Tamil, Telugu, Malayalam, Kannada, Bengali
 
 Stream URLs are cached for only 35 seconds because signed links expire. Catalog and
 metadata endpoints are cached in-memory for 5–15 minutes per serverless instance.
+
+## App updates
+
+`GET /api/update` returns the latest Kuro Android release (version, tag, APK URL,
+size, release page and `mandatory`). It caches GitHub's latest-release response for
+10 minutes so app launches do not hit GitHub's unauthenticated rate limit. Updates are
+mandatory by default; set `UPDATE_MANDATORY=0` to make them optional.
 
 ## Local development
 
