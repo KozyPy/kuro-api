@@ -70,4 +70,47 @@ async function probeHosts(hosts) {
   return Promise.all(list.map((host) => probeOne(host)));
 }
 
-module.exports = { probeHosts, probeOne, DEFAULT_HOSTS };
+/**
+ * Runs the real signed MovieBox guest-login + list flow and reports what
+ * happened, so the deployment's network path can be debugged remotely.
+ */
+async function probeMoviebox() {
+  const steps = [];
+  const mb = require("./providers/moviebox");
+  const p = mb._private;
+  try {
+    const token = await p.fetchGuestToken(process.env.MB_API_BASE || undefined);
+    steps.push({ step: "guest-login", ok: true, tokenLength: String(token).length });
+  } catch (err) {
+    steps.push({ step: "guest-login", ok: false, error: err && err.message });
+    return { ok: false, steps };
+  }
+  try {
+    const json = await p.mbRequest("/wefeed-mobile-bff/subject-api/list", "POST", {
+      page: 1,
+      perPage: 5,
+      subjectType: 1,
+      sort: "RECOMMEND",
+    });
+    const data = (json && json.data) || {};
+    const items = data.items || data.list || [];
+    steps.push({
+      step: "list",
+      ok: true,
+      code: json && json.code,
+      items: items.length,
+      first: items[0] ? { id: items[0].subjectId, title: items[0].title } : null,
+    });
+  } catch (err) {
+    steps.push({ step: "list", ok: false, error: err && err.message, status: err && err.status });
+  }
+  try {
+    const subject = await p.getSubject("977486567826752424");
+    steps.push({ step: "get", ok: Boolean(subject), title: subject && subject.title });
+  } catch (err) {
+    steps.push({ step: "get", ok: false, error: err && err.message, status: err && err.status });
+  }
+  return { ok: steps.every((s) => s.ok), steps };
+}
+
+module.exports = { probeHosts, probeOne, probeMoviebox, DEFAULT_HOSTS };

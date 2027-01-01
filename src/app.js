@@ -231,6 +231,11 @@ app.get(
       .filter(Boolean)
       .slice(0, 12);
     res.setHeader("Cache-Control", "no-store");
+    if (req.query.moviebox === "1") {
+      const { probeMoviebox } = require("./diagnostics");
+      res.json({ ok: true, moviebox: await probeMoviebox() });
+      return;
+    }
     res.json({ ok: true, probes: await probeHosts(targets) });
   })
 );
