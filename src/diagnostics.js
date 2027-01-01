@@ -159,6 +159,65 @@ async function probeRelays() {
 }
 
 /**
+ * Tests whether a public relay/proxy service can reach the MovieBox API from
+ * the current network, using a GET endpoint. Any JSON reply from MovieBox
+ * (including "miss token") proves the relay got through.
+ */
+async function probeRelaysGet() {
+  const target = "https://api.inmoviebox.com/wefeed-mobile-bff/subject-api/get?subjectId=977486567826752424";
+  const relays = [
+    ["allorigins-raw", (t) => `https://api.allorigins.win/raw?url=${encodeURIComponent(t)}`],
+    ["allorigins-get", (t) => `https://api.allorigins.win/get?url=${encodeURIComponent(t)}`],
+    ["codetabs", (t) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(t)}`],
+    ["whateverorigin", (t) => `https://www.whateverorigin.org/get?url=${encodeURIComponent(t)}`],
+    ["corsproxy-io", (t) => `https://corsproxy.io/?url=${encodeURIComponent(t)}`],
+    ["corsfix", (t) => `https://proxy.corsfix.com/?${t}`],
+    ["corsproxyorg", (t) => `https://corsproxy.org/?${encodeURIComponent(t)}`],
+    ["corseuorg", (t) => `https://cors.eu.org/${t}`],
+    ["r.jina.ai", (t) => `https://r.jina.ai/${t}`],
+    ["jina-reader", (t) => `https://r.jina.ai/${t}`],
+    ["wayback-save", (t) => `https://web.archive.org/save/${t}`],
+    ["textance", (t) => `https://api.scrapingant.com/v2/general?url=${encodeURIComponent(t)}`],
+    ["proxy-scraper", (t) => `https://api.allorigins.win/raw?url=${encodeURIComponent(t)}`],
+    ["cloudflare-cors", (t) => `https://test.cors.workers.dev/?${t}`],
+    ["cors-anywhere-az", (t) => `https://cors-anywhere.azm.workers.dev/${t}`],
+    ["thingproxy2", (t) => `https://cors.iamnd.eu.org/${t}`],
+    ["corsproxyio2", (t) => `https://corsproxy.io/?${encodeURIComponent(t)}`],
+    ["yacdn", (t) => `https://yacdn.org/proxy/${t}`],
+    ["translate-proxy", (t) => `https://translate.googleapis.com/translate_a/t?client=te&format=html&v=1.0&q=${encodeURIComponent(t)}`],
+  ];
+  const results = [];
+  for (const [name, build] of relays) {
+    const url = build(target);
+    const started = Date.now();
+    try {
+      const res = await fetch(url, {
+        headers: { Accept: "*/*", "User-Agent": "Mozilla/5.0" },
+        redirect: "follow",
+        signal: AbortSignal.timeout(20000),
+      });
+      const text = await res.text().catch(() => "");
+      const reached = /"code"\s*:\s*(0|4\d\d|200)/.test(text) || /subjectId|miss token|FORBIDDEN/i.test(text);
+      results.push({
+        name,
+        ok: reached,
+        status: res.status,
+        ms: Date.now() - started,
+        snippet: text.substring(0, 180).replace(/\s+/g, " "),
+      });
+    } catch (err) {
+      results.push({
+        name,
+        ok: false,
+        ms: Date.now() - started,
+        error: err && (err.cause && err.cause.code ? err.cause.code : err.message || err.name),
+      });
+    }
+  }
+  return results;
+}
+
+/**
  * Runs the real signed MovieBox guest-login + list flow and reports what
  * happened, so the deployment's network path can be debugged remotely.
  */
@@ -208,4 +267,4 @@ async function probeMoviebox() {
   return { ok: steps.every((s) => s.ok), steps };
 }
 
-module.exports = { probeHosts, probeOne, probeMoviebox, probeRawLogin, probeRelays, DEFAULT_HOSTS };
+module.exports = { probeHosts, probeOne, probeMoviebox, probeRawLogin, probeRelays, probeRelaysGet, DEFAULT_HOSTS };
