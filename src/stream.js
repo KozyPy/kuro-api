@@ -27,6 +27,7 @@ const {
 } = require("./parsers");
 const { resolveAnimesalt } = require("./providers/animesalt");
 const { resolveZoko } = require("./providers/zoko");
+const { resolveHentaimama } = require("./providers/hentaimama");
 const { isMovieboxId, resolveMovieboxStream } = require("./providers/moviebox");
 
 function enc(v) {
@@ -141,9 +142,12 @@ async function getStream({ id, ep, audio, lang, mal, only }) {
 
   const cacheKey = `stream:${id}:${episode}:${audioMode}:${language}:${only || ""}`;
   return cached(cacheKey, 35 * 1000, async () => {
-    const [saltResult, zokoResult] = await Promise.allSettled([
+    const [saltResult, zokoResult, hentaiResult] = await Promise.allSettled([
       resolveAnimesalt({ meta, ep: episode }).catch(() => null),
       resolveZoko({ malId, ep: episode, audioMode, language, rank: 20 }).catch(() => null),
+      meta.isAdult
+        ? resolveHentaimama({ meta, ep: episode, audioMode, language, rank: 25 }).catch(() => null)
+        : Promise.resolve(null),
     ]);
 
     const salt = saltResult.status === "fulfilled" ? saltResult.value : null;
@@ -151,6 +155,7 @@ async function getStream({ id, ep, audio, lang, mal, only }) {
       zokoResult.status === "fulfilled" && zokoResult.value
         ? zokoResult.value
         : { source: null, languages: [], requiresReferer: false, audioTracks: [], intro: null, outro: null };
+    const hentaimama = hentaiResult.status === "fulfilled" ? hentaiResult.value : null;
 
     const saltLangs = salt && Array.isArray(salt.audioLangs) ? salt.audioLangs : [];
     const languages = buildLanguages({ saltLangs, zokoLangs: zoko.languages || [] });
@@ -193,6 +198,11 @@ async function getStream({ id, ep, audio, lang, mal, only }) {
     //    multi-audio masters would 403 inside the current Android player.
     if (zoko.source && !zoko.requiresReferer) {
       collected.push(zoko.source);
+    }
+
+    // 3. Hentaimama (adult titles). Direct signed HLS/MP4 mirrors, no headers.
+    if (hentaimama && Array.isArray(hentaimama.sources)) {
+      for (const source of hentaimama.sources) collected.push(source);
     }
 
     // De-duplicate identical media URLs and sort by rank.

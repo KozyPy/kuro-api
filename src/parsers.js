@@ -143,40 +143,19 @@ function squash(text) {
   return String(text || "").replace(/\s+/g, " ").trim();
 }
 
-/**
- * Named HTML entities that AniList descriptions use.
- * The numeric forms are handled separately by the single regex below.
- */
-const NAMED_ENTITIES = {
-  nbsp: " ",
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-};
-
 function decodeEntities(text) {
-  const raw = String(text || "");
-  if (!raw.includes("&")) return raw;
-  return raw.replace(
-    /&(nbsp|amp|lt|gt|quot|apos);|&#(0?39|\d+);|&#x([0-9a-f]+);/gi,
-    (match, named, dec, hex) => {
-      if (named) return NAMED_ENTITIES[named.toLowerCase()];
-      if (dec != null) return String.fromCharCode(Number(dec));
-      return String.fromCharCode(parseInt(hex, 16));
-    }
-  );
+  return String(text || "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0?39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)));
 }
 
-/**
- * AniList descriptions contain light HTML even with asHtml: false.
- *
- * This runs for every catalog card and detail page, so the whitespace
- * tidy-up uses a few whole-string regex passes rather than
- * `split("\n").map(...).join("\n")`, which allocated a line array for every
- * description. The result is byte-identical to the previous implementation.
- */
+/** AniList descriptions contain light HTML even with asHtml: false. */
 function cleanDescription(html) {
   if (!html) return "";
   let s = String(html)
@@ -184,12 +163,12 @@ function cleanDescription(html) {
     .replace(/<\/p>/gi, "\n")
     .replace(/<[^>]+>/g, "");
   s = decodeEntities(s);
-  // Collapse horizontal whitespace, then trim the spaces that surround each
-  // line break, then cap blank-line runs at two.
-  s = s.replace(/[ \t\r]+/g, " ");
-  s = s.replace(/ *\n */g, "\n");
-  s = s.replace(/\n{3,}/g, "\n\n");
-  return s.trim();
+  return s
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 function normalizeSearchText(text) {
@@ -616,6 +595,106 @@ function parseAnimesaltEpisode(html) {
   return { iframes, ravokHash, abyssData };
 }
 
+// ------------------------------------------------------ Hentaimama (adult)
+
+const HENTAIMAMA_BASE = "https://hentaimama.io";
+
+function parseHentaimamaSearch(html) {
+  const $ = cheerio().load(String(html || ""));
+  const out = [];
+  const seen = new Set();
+  $("article.series-card, .dt-series-cards .sc-poster").each((_, el) => {
+    const $el = $(el);
+    const $root = $el.is("article") ? $el : $el.closest("article");
+    const $link = $el.is("a") ? $el : $el.find('a.sc-poster, a[href*="/tvshows/"], a[href*="/movies/"]').first();
+    const href = $link.attr("href") || "";
+    if (!href || seen.has(href)) return;
+    seen.add(href);
+    const url = absoluteUrl(href, HENTAIMAMA_BASE).split("#")[0];
+    if (!url) return;
+    const title =
+      squash($root.find(".sc-title a").first().text()) ||
+      squash($root.find(".sc-title").first().text()) ||
+      squash($link.attr("title")) ||
+      squash($link.find("img").first().attr("alt")) ||
+      "";
+    const image =
+      $root.find("img").first().attr("src") ||
+      $root.find("img").first().attr("data-src") ||
+      "";
+    const slug = (url.match(/\/(?:tvshows|movies)\/([^/]+)\/?$/) || [])[1] || "";
+    if (title || slug) out.push({ url, slug, title, image: absoluteUrl(image, HENTAIMAMA_BASE) });
+  });
+  return out;
+}
+
+function parseHentaimamaEpisodes(html) {
+  const $ = cheerio().load(String(html || ""));
+  const out = [];
+  const seen = new Set();
+  $('a[href*="/episodes/"]').each((_, el) => {
+    const href = $(el).attr("href") || "";
+    const m = href.match(/\/episodes\/([^/?#]+?)(?:-(\d+))?\/?(?:[?#].*)?$/i);
+    if (!m) return;
+    const epMatch = m[1].match(/-episode-(\d+)$/i) || m[1].match(/-(\d+)$/i);
+    const number = Number(m[2] || (epMatch && epMatch[1]));
+    if (!Number.isInteger(number) || number <= 0) return;
+    const url = absoluteUrl(href, HENTAIMAMA_BASE).split("#")[0];
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    out.push({ number, url, title: squash($(el).attr("title") || $(el).text()) || null });
+  });
+  out.sort((a, b) => a.number - b.number);
+  return out;
+}
+
+function parseHentaimamaEpisode(html) {
+  const text = String(html || "");
+  const $ = cheerio().load(text);
+  let postId = String($("#dt-dl-modal").attr("data-post") || "").trim();
+  if (!postId) {
+    const bodyClass = $("body").attr("class") || "";
+    postId = (bodyClass.match(/\bpostid-(\d+)\b/) || [])[1] || "";
+  }
+  if (!postId) {
+    const attr = text.match(/\bdata-post-id="(\d+)"/);
+    postId = attr ? attr[1] : "";
+  }
+  const optionIds = [];
+  $(".playex .play-box-shortcode, .playex [id^='option-']").each((_, el) => {
+    const id = String($(el).attr("id") || "");
+    const m = id.match(/^option-(\d+)$/);
+    if (m) optionIds.push(Number(m[1]));
+  });
+  return { postId, optionIds: [...new Set(optionIds)].filter((n) => n > 0) };
+}
+
+function parseHentaimamaEmbed(html) {
+  const text = String(html || "");
+  const sources = [];
+  const re = /\{"file":"((?:[^"\\]|\\.)*)"(?:,"type":"([^"]+)")?\}/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    let file = m[1];
+    try {
+      file = JSON.parse(`"${file}"`);
+    } catch (_) {
+      file = file.replace(/\\\//g, "/");
+    }
+    if (!/^https?:\/\//i.test(file)) continue;
+    const type = (m[2] || "").toLowerCase();
+    if (!sources.some((s) => s.url === file)) sources.push({ url: file, type });
+  }
+  if (!sources.length) {
+    const direct = text.match(/"file":"(https?:[^"]+\.(?:m3u8|mp4)[^"]*)"/i);
+    if (direct) {
+      const file = direct[1].replace(/\\\//g, "/").replace(/\\u0026/gi, "&");
+      if (/^https?:\/\//i.test(file)) sources.push({ url: file, type: file.includes(".m3u8") ? "hls" : "mp4" });
+    }
+  }
+  return { sources };
+}
+
 // ------------------------------------------------------ subtitles/timings
 
 function mapSubtitles(list, fallbackLang) {
@@ -692,6 +771,11 @@ module.exports = {
   parseAnimesaltSeries,
   parseAnimesaltSeasonEpisodes,
   parseAnimesaltEpisode,
+  HENTAIMAMA_BASE,
+  parseHentaimamaSearch,
+  parseHentaimamaEpisodes,
+  parseHentaimamaEpisode,
+  parseHentaimamaEmbed,
   mapSubtitles,
   mapTiming,
 };

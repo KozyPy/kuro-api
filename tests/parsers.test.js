@@ -17,6 +17,10 @@ const {
   parseAnimesaltSeries,
   parseAnimesaltSeasonEpisodes,
   parseAnimesaltEpisode,
+  parseHentaimamaSearch,
+  parseHentaimamaEpisodes,
+  parseHentaimamaEpisode,
+  parseHentaimamaEmbed,
   mapSubtitles,
 } = require("../src/parsers");
 const { buildLanguages } = require("../src/stream");
@@ -324,6 +328,30 @@ test("parseAnimesaltEpisode finds the Ravok hash and Abyss payload", () => {
 
   const lazy = parseAnimesaltEpisode(`<iframe data-src="//ravok.buzz/embed/deadbeef1234"></iframe>`);
   assert.equal(lazy.ravokHash, "deadbeef1234");
+});
+
+test("Hentaimama parsers extract search, episodes, player id and direct sources", () => {
+  const searchHtml = `<article class="series-card"><div class="sc-left"><a class="sc-poster" href="https://hentaimama.io/tvshows/overflow/"><img alt="Overflow"></a></div><div class="sc-body"><h3 class="sc-title"><a href="https://hentaimama.io/tvshows/overflow/">Overflow</a></h3></div></article>`;
+  const search = parseHentaimamaSearch(searchHtml);
+  assert.equal(search.length, 1);
+  assert.equal(search[0].slug, "overflow");
+  assert.equal(search[0].title, "Overflow");
+
+  const showHtml = `<a href="https://hentaimama.io/episodes/overflow-episode-1/">Ep 1</a><a href="https://hentaimama.io/episodes/overflow-episode-2/">Ep 2</a>`;
+  const eps = parseHentaimamaEpisodes(showHtml);
+  assert.deepEqual(eps.map((e) => e.number), [1, 2]);
+  assert.equal(eps[0].url, "https://hentaimama.io/episodes/overflow-episode-1/");
+
+  const epHtml = `<body class="postid-7360"><div class="playex"><div id="option-1"></div><div id="option-3"></div><div id="option-5"></div></div><div id="dt-dl-modal" data-post="7360"></div></body>`;
+  const ep = parseHentaimamaEpisode(epHtml);
+  assert.equal(ep.postId, "7360");
+  assert.deepEqual(ep.optionIds, [1, 3, 5]);
+
+  const embedHtml = `jwplayer("x").setup({sources: [{"file":"https:\\/\\/hentaidoge.org\\/s\\/1\\/x\\/output\\/hls\\/master.m3u8","type":"hls"}]});`;
+  const embed = parseHentaimamaEmbed(embedHtml);
+  assert.equal(embed.sources.length, 1);
+  assert.equal(embed.sources[0].url, "https://hentaidoge.org/s/1/x/output/hls/master.m3u8");
+  assert.equal(embed.sources[0].type, "hls");
 });
 
 test("stream helpers normalize languages, build tabs and map subtitles", () => {

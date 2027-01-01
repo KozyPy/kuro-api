@@ -9,6 +9,7 @@ const {
   sendTelegram,
   installMessage,
 } = require("./telegram");
+const { getLatestUpdate } = require("./update");
 
 const app = express();
 app.disable("x-powered-by");
@@ -40,6 +41,7 @@ app.get("/", (req, res) => {
     description: "Catalog, metadata and multi-language HLS stream resolver for the Kuro Android app.",
     endpoints: [
       "GET /api/health",
+      "GET /api/update",
       "GET /api/home",
       "GET /api/browse?sort=trending&genres=1,14&type=TV&year=2024&page=1&seed=kurov1",
       "GET /api/hentai?page=1",
@@ -58,6 +60,15 @@ app.get("/", (req, res) => {
     ],
   });
 });
+
+app.get(
+  "/api/update",
+  wrap(async (req, res) => {
+    const data = await getLatestUpdate();
+    res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=600");
+    res.json(data);
+  })
+);
 
 app.get("/api/health", (req, res) => {
   res.setHeader("Cache-Control", "no-store");
