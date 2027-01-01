@@ -18,6 +18,12 @@ const {
   top10FromMedia,
   normalizeAnime,
 } = require("./parsers");
+const {
+  isMovieboxId,
+  listMoviePage,
+  searchMoviebox,
+  getMovieboxDetail,
+} = require("./providers/moviebox");
 
 const ANILIST_URL = "https://graphql.anilist.co";
 const SORTS = new Set(["trending", "popular", "top_rated", "score", "newest", "title"]);
@@ -145,7 +151,11 @@ async function getHome() {
         }
       }`;
 
-    const data = await anilist(query, { season, seasonYear: year });
+    const [data, movieboxMovies, movieboxSeries] = await Promise.all([
+      anilist(query, { season, seasonYear: year }),
+      listMoviePage(1, 14, 1, "RECOMMEND").catch(() => null),
+      listMoviePage(1, 14, 2, "RECOMMEND").catch(() => null),
+    ]);
     const trending = (data.trending && data.trending.media) || [];
     const popular = (data.popular && data.popular.media) || [];
     const thisSeason = (data.thisSeason && data.thisSeason.media) || [];
@@ -181,6 +191,22 @@ async function getHome() {
     addSection("row-toprated", "Top rated", topRated, { sort: "popular" });
     addSection("row-action", "Action", action, { sort: "popular", genres: ["1"] });
     addSection("row-romance", "Romance", romance, { sort: "popular", genres: ["14"] });
+    if (movieboxMovies && movieboxMovies.items.length) {
+      sections.push({
+        id: "row-moviebox-movies",
+        title: "Movies",
+        items: movieboxMovies.items,
+        seeAll: { sort: "popular", source: "moviebox", type: "MOVIE" },
+      });
+    }
+    if (movieboxSeries && movieboxSeries.items.length) {
+      sections.push({
+        id: "row-moviebox-series",
+        title: "Series & Shows",
+        items: movieboxSeries.items,
+        seeAll: { sort: "popular", source: "moviebox", type: "TV" },
+      });
+    }
     addSection(
       "row-hentai",
       "Hentai (18+)",
@@ -221,6 +247,7 @@ async function getBrowse(params = {}) {
   const type = ANIME_MEDIA_TYPES.has(TYPE_ALIASES[rawType]) ? TYPE_ALIASES[rawType] : null;
   const year = /^\d{4}$/.test(String(params.year || "")) ? Number(params.year) : null;
   const q = String(params.q || "").trim().slice(0, 80);
+  const source = String(params.source || "").trim().toLowerCase() === "moviebox" ? "moviebox" : "anilist";
 
   // Selecting the Hentai genre switches the query to adult titles; every other
   // browse/search request stays SFW.
@@ -234,8 +261,31 @@ async function getBrowse(params = {}) {
     title: ["TITLE_ROMAJI"],
   };
 
-  const key = `browse:${JSON.stringify({ sort, page, genreIds, type, year, q, adult })}`;
+  const key = `browse:${JSON.stringify({ source, sort, page, genreIds, type, year, q, adult })}`;
   return cached(key, 10 * 60 * 1000, async () => {
+    if (source === "moviebox") {
+      const subjectType = type && type !== "MOVIE" ? 2 : 1;
+      const movieboxSort =
+        sort === "top_rated" || sort === "score"
+          ? "RATING"
+          : sort === "newest"
+            ? "LATEST"
+            : "RECOMMEND";
+      const result = await listMoviePage(page, 20, subjectType, movieboxSort);
+      return {
+        items: result.items,
+        page: result.page,
+        hasNext: result.hasNext,
+        maxPage: result.maxPage,
+        sort,
+        seed,
+        genres: genreIds,
+        type: type || "MOVIE",
+        year: year || null,
+        q: q || null,
+        source: "moviebox",
+      };
+    }
     const query = `
       query ($page: Int, $perPage: Int, $sort: [MediaSort], $genres: [String], $format: MediaFormat, $year: Int, $search: String, $isAdult: Boolean) {
         Page(page: $page, perPage: $perPage) {
@@ -279,6 +329,7 @@ async function getBrowse(params = {}) {
       type: type || null,
       year: year || null,
       q: q || null,
+      source: "anilist",
     };
   });
 }
@@ -300,7 +351,17 @@ async function getSearch(q) {
   const query = String(q || "").trim().slice(0, 80);
   if (!query) return { query: "", results: [] };
   return cached(`search:${query.toLowerCase()}`, 5 * 60 * 1000, async () => {
-    const results = await searchAnime(query, 24);
+    const [animeResults, movieResults] = await Promise.all([
+      searchAnime(query, 24).catch(() => []),
+      searchMoviebox(query, 12).catch(() => []),
+    ]);
+    const seen = new Set();
+    const results = [...animeResults, ...movieResults].filter((card) => {
+      const key = `${card.provider || "anilist"}:${card.id}:${card.title.toLowerCase()}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
     return { query, results };
   });
 }
@@ -309,7 +370,17 @@ async function getSuggest(q) {
   const query = String(q || "").trim().slice(0, 80);
   if (!query) return { query: "", results: [] };
   return cached(`suggest:${query.toLowerCase()}`, 10 * 60 * 1000, async () => {
-    const results = await searchAnime(query, 10);
+    const [animeResults, movieResults] = await Promise.all([
+      searchAnime(query, 10).catch(() => []),
+      searchMoviebox(query, 6).catch(() => []),
+    ]);
+    const seen = new Set();
+    const results = [...animeResults, ...movieResults].filter((card) => {
+      const key = `${card.provider || "anilist"}:${card.id}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).slice(0, 12);
     return { query, results };
   });
 }
@@ -376,6 +447,13 @@ function detailVariables(id) {
 async function getAnime(id) {
   const sid = String(id || "");
   if (!/^\d+$/.test(sid)) return null;
+  if (isMovieboxId(sid)) {
+    try {
+      return await getMovieboxDetail(sid);
+    } catch (_) {
+      return null;
+    }
+  }
   const variables = detailVariables(sid);
   if (!variables) return null;
   return cached(
@@ -487,5 +565,6 @@ module.exports = {
   getAnimeMeta,
   getGenres,
   searchAnime,
+  isMovieboxId,
   _private: { currentSeason, resolveFilterId, anilist },
 };

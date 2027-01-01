@@ -27,6 +27,7 @@ const {
 } = require("./parsers");
 const { resolveAnimesalt } = require("./providers/animesalt");
 const { resolveZoko } = require("./providers/zoko");
+const { isMovieboxId, resolveMovieboxStream } = require("./providers/moviebox");
 
 function enc(v) {
   return encodeURIComponent(String(v));
@@ -109,6 +110,13 @@ async function getStream({ id, ep, audio, lang, mal, only }) {
   if (audioMode === "sub") language = "japanese";
   else if (!language) language = "english";
   if (language === "multi") language = "english";
+
+  if (isMovieboxId(id)) {
+    const movieboxKey = `moviebox-stream:${id}:${episode}:${audioMode}:${language}:${only || ""}`;
+    return cached(movieboxKey, 35 * 1000, () =>
+      resolveMovieboxStream({ id: String(id), ep: episode, audio: audioMode, lang: language })
+    );
+  }
 
   let meta;
   try {

@@ -3,6 +3,12 @@ const cors = require("cors");
 const { getHome, getBrowse, getSearch, getSuggest, getAnime, getGenres } = require("./catalog");
 const { HENTAI_GENRE } = require("./parsers");
 const { getStream } = require("./stream");
+const {
+  telegramConfigured,
+  installChatId,
+  sendTelegram,
+  installMessage,
+} = require("./telegram");
 
 const app = express();
 app.disable("x-powered-by");
@@ -42,6 +48,12 @@ app.get("/", (req, res) => {
       "GET /api/anime/:id",
       "GET /api/stream?id=20&ep=1&audio=sub&lang=japanese",
       "GET /api/stream?id=20&ep=1&audio=dub&lang=hindi",
+      "GET /api/movies?page=1",
+      "GET /api/movie/977486567826752424",
+      "GET /api/stream?id=977486567826752424&ep=1",
+      "POST /api/telemetry/install",
+      "POST /api/telegram/broadcast",
+      "GET /api/telegram/status",
       "GET /api/genres",
     ],
   });
@@ -82,6 +94,29 @@ app.get(
   wrap(async (req, res) => {
     const data = await getBrowse({ ...(req.query || {}), genres: HENTAI_GENRE });
     res.setHeader("Cache-Control", "public, s-maxage=600, stale-while-revalidate=1800");
+    res.json(data);
+  })
+);
+
+app.get(
+  "/api/movies",
+  wrap(async (req, res) => {
+    const data = await getBrowse({
+      ...(req.query || {}),
+      source: "moviebox",
+      type: req.query.type || "MOVIE",
+    });
+    res.setHeader("Cache-Control", "public, s-maxage=600, stale-while-revalidate=1800");
+    res.json(data);
+  })
+);
+
+app.get(
+  "/api/movie/:id",
+  wrap(async (req, res) => {
+    const data = await getAnime(req.params.id);
+    if (!data) return res.status(404).json({ error: "Movie not found" });
+    res.setHeader("Cache-Control", "public, s-maxage=900, stale-while-revalidate=3600");
     res.json(data);
   })
 );
@@ -140,6 +175,55 @@ app.get(
 app.get("/api/genres", (req, res) => {
   res.setHeader("Cache-Control", "public, s-maxage=86400");
   res.json({ genres: getGenres() });
+});
+
+// Anonymous install/update ping used by the Android app. It never returns the
+// bot token and does not fail the app when Telegram is temporarily unavailable.
+app.post(
+  "/api/telemetry/install",
+  wrap(async (req, res) => {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const message = installMessage(body);
+    if (!telegramConfigured()) {
+      return res.json({ ok: true, queued: false, telegramConfigured: false });
+    }
+    try {
+      await sendTelegram(message, body.chatId || installChatId());
+      return res.json({ ok: true, queued: true, telegramConfigured: true });
+    } catch (err) {
+      console.warn("[kuro-api] Telegram install ping failed:", err && err.message);
+      return res.json({ ok: true, queued: false, telegramConfigured: true });
+    }
+  })
+);
+
+// Manual release/update message for the official Telegram channel. Set
+// TELEGRAM_BROADCAST_KEY and send it as X-Telegram-Key.
+app.post(
+  "/api/telegram/broadcast",
+  wrap(async (req, res) => {
+    const expected = process.env.TELEGRAM_BROADCAST_KEY;
+    const provided = req.get("X-Telegram-Key") || "";
+    if (!expected || provided !== expected) {
+      return res.status(401).json({ error: "Invalid or missing broadcast key" });
+    }
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const message = String(body.message || body.text || "").trim().slice(0, 3900);
+    if (!message) return res.status(400).json({ error: "Message is required" });
+    if (!telegramConfigured()) {
+      return res.status(503).json({ error: "Telegram bot token is not configured" });
+    }
+    await sendTelegram(message, body.chatId || process.env.TELEGRAM_CHANNEL_ID || installChatId());
+    res.json({ ok: true, sent: true });
+  })
+);
+
+app.get("/api/telegram/status", (req, res) => {
+  res.json({
+    ok: true,
+    telegramConfigured: telegramConfigured(),
+    defaultChannel: installChatId(),
+  });
 });
 
 app.use((req, res) => {

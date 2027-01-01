@@ -16,6 +16,10 @@ GET /api/anime/:id
 GET /api/stream?id=20&ep=1&audio=sub&lang=japanese
 GET /api/stream?id=20&ep=1&audio=dub&lang=hindi
 GET /api/genres
+GET /api/movies?page=1
+GET /api/movie/977486567826752424
+GET /api/telemetry/install
+GET /api/telegram/status
 ```
 
 ## Own backend (no third-party aggregator)
@@ -41,6 +45,20 @@ GET /api/genres
 
 `/api/genres` keeps the existing numeric ids (`1` = Action … `21` = Hentai) so the
 Android app can keep sending `genres=1,14`; the backend maps them to AniList genre names.
+
+### Movies (MovieBox)
+
+- MovieBox subjects (15–20 digit numeric ids) are exposed as their own catalog ids:
+  `GET /api/movies` lists movies, `GET /api/browse?source=moviebox` lists movies or
+  series, `GET /api/search` merges AniList and MovieBox results, and
+  `GET /api/movie/:id` returns MovieBox metadata (seasons/episodes, dubs).
+- Stream requests for MovieBox ids (`GET /api/stream?id=<movieboxId>&ep=1`) resolve
+  sources for the original or a dub subject (Hindi, Tamil, Telugu … dubs are separate
+  MovieBox subjects), so movies and series episodes play and download like anime.
+- Source resolution skips the decoy "update your app" MP4s MovieBox serves to guests.
+  Real sources come from the resource catalogue, the play-info streams, UGC download
+  data, the `/subject-api/resource-position/v2` failover, or scraping of the external
+  source pages (`sourceUrl` / detector links) for direct media URLs.
 
 ## Stream resolution
 

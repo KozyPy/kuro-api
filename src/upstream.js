@@ -75,6 +75,12 @@ function cacheDel(prefix) {
   }
 }
 
+function cacheSet(key, value, ttlMs) {
+  if (!key || value == null) return;
+  store.set(key, { value: Promise.resolve(value), expires: Date.now() + Math.max(0, ttlMs || 0) });
+  prune();
+}
+
 // --------------------------------------------------------------- fetch
 
 function timeoutSignal(ms, external) {
@@ -181,6 +187,8 @@ module.exports = {
   UpstreamError,
   cached,
   cacheDel,
+  cacheSet,
+  request,
   httpText,
   httpJson,
   httpBytes,

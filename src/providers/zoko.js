@@ -105,17 +105,61 @@ async function resolveZoko({ malId, ep, audioMode, language, rank = 30 }) {
   if (!config || !config.src) return base;
 
   let masterText = null;
-  try {
-    masterText = await httpText(config.src, {
-      headers: { Referer: REFERER },
-      timeout: 7000,
-    });
-  } catch (_) {
-    masterText = null;
+  const masterCandidates = [config.src];
+  const knownHosts = Array.isArray(config.edges && config.edges.known) ? config.edges.known : [];
+  for (const host of knownHosts) {
+    try {
+      const candidate = new URL(config.src);
+      const replacement = new URL(host);
+      candidate.protocol = replacement.protocol;
+      candidate.host = replacement.host;
+      const value = candidate.href;
+      if (!masterCandidates.includes(value)) masterCandidates.push(value);
+    } catch (_) {
+      // Ignore a malformed alternate host and keep the original URL.
+    }
   }
-  // If the master could not be inspected we cannot tell whether the CDN
-  // requires a Referer, so do not hand out an unverified protected URL.
-  if (masterText == null) return base;
+  for (const candidate of masterCandidates) {
+    try {
+      masterText = await httpText(candidate, {
+        headers: { Referer: REFERER },
+        timeout: 14000,
+        retries: 1,
+      });
+      if (masterText != null) {
+        if (candidate !== config.src) config.src = candidate;
+        break;
+      }
+    } catch (_) {
+      masterText = null;
+    }
+  }
+  // When the master cannot be inspected, still return simple single-audio
+  // Zoko players (the normal sub/English-dub case). Complex multi-audio
+  // masters remain behind unless their audio renditions were verified.
+  if (masterText == null) {
+    const simplePlayer =
+      Array.isArray(languages) &&
+      languages.length <= 2 &&
+      languages.every((entry) => ["sub", "japanese", "english", "dub"].includes(String(entry.key || "").toLowerCase()));
+    if (!simplePlayer) return base;
+    const sourceLang = audioMode === "sub" ? "japanese" : language;
+    const source = {
+      id: audioMode === "sub" ? "zoko-sub" : `zoko-${language}`,
+      provider: "zokoanime",
+      server: "ZokoAnime",
+      detail: config.default_audio || (audioMode === "sub" ? "Japanese" : langLabel(language)),
+      kind: "hls",
+      url: config.src,
+      language: sourceLang,
+      subtitles: mapSubtitles(config.subtitles, sourceLang),
+      intro: mapTiming(config.skip && config.skip.intro) || intro,
+      outro: mapTiming(config.skip && config.skip.outro) || outro,
+      embedUrl: null,
+      rank,
+    };
+    return { source, languages, requiresReferer: false, audioTracks: [], intro, outro };
+  }
   const audioTracks = parseHlsAudioRenditions(masterText);
   const trackLangs = audioTracks.map((t) => t.lang);
 
