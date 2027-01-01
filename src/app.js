@@ -218,6 +218,23 @@ app.post(
   })
 );
 
+// Network diagnostics: probe the upstream hosts the providers depend on so the
+// deployment's egress can be verified from anywhere. It only reports
+// reachability, never credentials.
+app.get(
+  "/api/diagnostics",
+  wrap(async (req, res) => {
+    const { probeHosts } = require("./diagnostics");
+    const targets = String(req.query.hosts || "")
+      .split(",")
+      .map((h) => h.trim())
+      .filter(Boolean)
+      .slice(0, 12);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ok: true, probes: await probeHosts(targets) });
+  })
+);
+
 app.get("/api/telegram/status", (req, res) => {
   res.json({
     ok: true,
