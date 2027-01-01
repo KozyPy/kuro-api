@@ -49,7 +49,7 @@ function pickRelease(json) {
 async function getLatestUpdate() {
   return cached(
     "update:latest",
-    10 * 60 * 1000,
+    3 * 60 * 1000,
     async () => {
       const data = await httpJson(RELEASES_API, {
         headers: {

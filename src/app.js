@@ -65,7 +65,7 @@ app.get(
   "/api/update",
   wrap(async (req, res) => {
     const data = await getLatestUpdate();
-    res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=600");
+    res.setHeader("Cache-Control", "public, s-maxage=60, stale-while-revalidate=120");
     res.json(data);
   })
 );

@@ -89,8 +89,8 @@ metadata endpoints are cached in-memory for 5–15 minutes per serverless instan
 ## App updates
 
 `GET /api/update` returns the latest Kuro Android release (version, tag, APK URL,
-size, release page and `mandatory`). It caches GitHub's latest-release response for
-10 minutes so app launches do not hit GitHub's unauthenticated rate limit. Updates are
+size, release page and `mandatory`). It caches GitHub's latest-release response briefly
+so app launches do not hit GitHub's unauthenticated rate limit. Updates are
 mandatory by default; set `UPDATE_MANDATORY=0` to make them optional.
 
 ## Local development
