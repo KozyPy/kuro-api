@@ -3,7 +3,7 @@
  * Everything is backed by the public AniVault catalog with short TTL caches.
  */
 
-const { avText, avJson, cached, withDeadline } = require("./upstream");
+const { avText, avJson, cached, withDeadline, UpstreamError } = require("./upstream");
 const {
   GENRES,
   squash,
@@ -103,17 +103,27 @@ async function getBrowse(params = {}) {
 // ----------------------------------------------------------------- home
 
 async function getHome() {
-  return cached("home:v3", 10 * 60 * 1000, async () => {
-    const [homeRes, catRes, trendingRes, discoverRes, actionRes] = await Promise.allSettled([
+  return cached("home:v4", 10 * 60 * 1000, async () => {
+    // Keep the fan-out small: AniVault rate-limits bursts from one IP.
+    const [homeRes, catRes, trendingRes] = await Promise.allSettled([
       avText("/", { timeout: 12000 }),
       avJson("/api/home/catalog", { timeout: 12000 }),
       getBrowse({ sort: "trending", seed: "kurohome1" }),
-      getBrowse({ sort: "trending", seed: "kurohome9" }),
-      getBrowse({ sort: "popular", genres: ["1"], seed: "kurohome2" }),
     ]);
 
+    if (
+      homeRes.status === "rejected" &&
+      catRes.status === "rejected" &&
+      trendingRes.status === "rejected"
+    ) {
+      throw catRes.reason || homeRes.reason || new UpstreamError("Home upstream unavailable", 503);
+    }
+
     const hero = homeRes.status === "fulfilled" ? parseHero(homeRes.value) : [];
-    const catalog = catRes.status === "fulfilled" ? parseCatalog(catRes.value) : { sections: [], top10: [] };
+    const catalog =
+      catRes.status === "fulfilled"
+        ? parseCatalog(catRes.value)
+        : { sections: [], top10: [] };
 
     // Prefer wide banner artwork for app playback / headers.
     const heroOut = hero.map((h) => ({
@@ -147,8 +157,11 @@ async function getHome() {
       sections.push({ id, title, items: items.slice(0, 20), seeAll });
     };
     addRow("row-trending", "Trending now", trendingRes, { sort: "trending" }, true);
-    addRow("row-action", "Action picks", actionRes, { sort: "popular", genres: ["1"] }, true);
-    addRow("row-discover", "More to explore", discoverRes, { sort: "trending" }, true);
+
+    if (!heroOut.length && !sections.length && !catalog.top10.length) {
+      // Never cache/serve a blank home page as a successful response.
+      throw new UpstreamError("AniVault home returned no content", 503);
+    }
 
     return { hero: heroOut, sections, top10: catalog.top10, genres: GENRES };
   });
@@ -178,7 +191,7 @@ async function getSearch(q) {
       cards = mergeCards(cards, suggestionsToCards(suggestRes.value));
     }
     if (!cards.length && pageRes.status === "rejected" && suggestRes.status === "rejected") {
-      throw new Error("Search upstream unavailable");
+      throw new UpstreamError("Search upstream unavailable", 503);
     }
     return { query, results: cards };
   });
