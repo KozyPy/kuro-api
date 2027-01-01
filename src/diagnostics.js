@@ -78,13 +78,20 @@ async function probeMoviebox() {
   const steps = [];
   const mb = require("./providers/moviebox");
   const p = mb._private;
-  try {
-    const token = await p.fetchGuestToken(process.env.MB_API_BASE || undefined);
-    steps.push({ step: "guest-login", ok: true, tokenLength: String(token).length });
-  } catch (err) {
-    steps.push({ step: "guest-login", ok: false, error: err && err.message });
-    return { ok: false, steps };
+  const bases = (process.env.MB_API_BASES
+    ? process.env.MB_API_BASES.split(",").map((h) => h.trim()).filter(Boolean)
+    : ["https://api.inmoviebox.com", "https://api6.aoneroom.com", "https://apig.inmoviebox.com", "https://apii.inmoviebox.com"]);
+  let token = null;
+  for (const base of bases) {
+    try {
+      token = await p.fetchGuestToken(base);
+      steps.push({ step: "guest-login", ok: true, host: base, tokenLength: String(token).length });
+      break;
+    } catch (err) {
+      steps.push({ step: "guest-login", ok: false, host: base, error: err && err.message });
+    }
   }
+  if (!token) return { ok: false, steps };
   try {
     const json = await p.mbRequest("/wefeed-mobile-bff/subject-api/list", "POST", {
       page: 1,
