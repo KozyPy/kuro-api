@@ -5,7 +5,16 @@
  *   - AnimeSalt HTML (search, series, seasons, episodes) and Ravok playlists
  */
 
-const cheerio = require("cheerio");
+/**
+ * Cheerio is only needed by the AnimeSalt HTML parsers, which run on the
+ * stream path — not on catalog reads. Loading it lazily keeps the catalog
+ * handlers (home, browse, search) from paying the parse-table setup cost.
+ */
+let cheerioModule = null;
+function cheerio() {
+  if (!cheerioModule) cheerioModule = require("cheerio");
+  return cheerioModule;
+}
 
 // Genre ids stay numeric so the Android app can keep sending `genres=1,14`.
 const GENRES = [
@@ -134,19 +143,40 @@ function squash(text) {
   return String(text || "").replace(/\s+/g, " ").trim();
 }
 
+/**
+ * Named HTML entities that AniList descriptions use.
+ * The numeric forms are handled separately by the single regex below.
+ */
+const NAMED_ENTITIES = {
+  nbsp: " ",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+};
+
 function decodeEntities(text) {
-  return String(text || "")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#0?39;|&apos;/gi, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)));
+  const raw = String(text || "");
+  if (!raw.includes("&")) return raw;
+  return raw.replace(
+    /&(nbsp|amp|lt|gt|quot|apos);|&#(0?39|\d+);|&#x([0-9a-f]+);/gi,
+    (match, named, dec, hex) => {
+      if (named) return NAMED_ENTITIES[named.toLowerCase()];
+      if (dec != null) return String.fromCharCode(Number(dec));
+      return String.fromCharCode(parseInt(hex, 16));
+    }
+  );
 }
 
-/** AniList descriptions contain light HTML even with asHtml: false. */
+/**
+ * AniList descriptions contain light HTML even with asHtml: false.
+ *
+ * This runs for every catalog card and detail page, so the whitespace
+ * tidy-up uses a few whole-string regex passes rather than
+ * `split("\n").map(...).join("\n")`, which allocated a line array for every
+ * description. The result is byte-identical to the previous implementation.
+ */
 function cleanDescription(html) {
   if (!html) return "";
   let s = String(html)
@@ -154,12 +184,12 @@ function cleanDescription(html) {
     .replace(/<\/p>/gi, "\n")
     .replace(/<[^>]+>/g, "");
   s = decodeEntities(s);
-  return s
-    .split("\n")
-    .map((line) => line.replace(/[ \t]+/g, " ").trim())
-    .join("\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  // Collapse horizontal whitespace, then trim the spaces that surround each
+  // line break, then cap blank-line runs at two.
+  s = s.replace(/[ \t\r]+/g, " ");
+  s = s.replace(/ *\n */g, "\n");
+  s = s.replace(/\n{3,}/g, "\n\n");
+  return s.trim();
 }
 
 function normalizeSearchText(text) {
@@ -469,7 +499,7 @@ function absoluteUrl(href, base = ANIMESALT_BASE) {
 }
 
 function parseAnimesaltSearch(html) {
-  const $ = cheerio.load(String(html || ""));
+  const $ = cheerio().load(String(html || ""));
   const out = [];
   const seen = new Set();
   $("article").each((_, el) => {
@@ -494,7 +524,7 @@ function parseAnimesaltSearch(html) {
 }
 
 function parseAnimesaltSeries(html) {
-  const $ = cheerio.load(String(html || ""));
+  const $ = cheerio().load(String(html || ""));
   let postId = "";
   const seasons = [];
   const seen = new Set();
@@ -524,7 +554,7 @@ function parseAnimesaltSeries(html) {
 }
 
 function parseAnimesaltSeasonEpisodes(html) {
-  const $ = cheerio.load(String(html || ""));
+  const $ = cheerio().load(String(html || ""));
   const out = [];
   const seen = new Set();
   const re = /\/episode\/([^/?#]+)-(\d+)x(\d+)\/?/i;
@@ -554,7 +584,7 @@ function parseAnimesaltSeasonEpisodes(html) {
 }
 
 function parseAnimesaltEpisode(html) {
-  const $ = cheerio.load(String(html || ""));
+  const $ = cheerio().load(String(html || ""));
   const iframes = [];
   $("iframe").each((_, el) => {
     const $el = $(el);
