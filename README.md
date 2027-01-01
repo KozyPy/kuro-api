@@ -48,7 +48,7 @@ Android app can keep sending `genres=1,14`; the backend maps them to AniList gen
 
 | id | kind | provider | notes |
 | --- | --- | --- | --- |
-| `puls` | HLS | AnimeSalt → Ravok | One master playlist with `#EXT-X-MEDIA` audio renditions for every available language (Japanese, English, Hindi, Tamil, Telugu, Malayalam, Kannada, Bengali …). Plays directly without special headers. |
+| `puls` | HLS | AnimeSalt → Ravok | One master playlist with `#EXT-X-MEDIA` audio renditions for every available language (Japanese, English, Hindi, Tamil, Telugu, Malayalam, Kannada, Bengali …). Plays directly without special headers. Because Ravok binds the signed URL to the requesting IP, the API returns `resolver: "ravok"` + `hash` and the Kuro app calls Ravok's `getVideo` itself to get a device-bound `url`. |
 | `zoko-*` | HLS | ZokoAnime | Direct sub / English-dub HLS with subtitles and intro/outro markers. Multi-audio dub masters that require a `Referer` are skipped because the Android client cannot send custom headers. |
 
 AniList splits seasons into separate catalog entries while AnimeSalt groups them under

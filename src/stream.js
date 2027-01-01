@@ -70,12 +70,14 @@ function makeSource(base) {
     server: base.server,
     detail: base.detail || null,
     kind: base.kind,
-    url: base.url,
+    url: base.url || "",
     language: base.language || null,
     subtitles: base.subtitles || [],
     intro: base.intro || null,
     outro: base.outro || null,
     embedUrl: base.embedUrl || null,
+    resolver: base.resolver || null,
+    hash: base.hash || null,
     rank: base.rank,
   };
 }
@@ -151,18 +153,23 @@ async function getStream({ id, ep, audio, lang, mal, only }) {
 
     // 1. AnimeSalt -> Ravok. The master carries every available dub audio
     //    rendition as #EXT-X-MEDIA tracks, so one URL serves all languages.
-    if (salt && salt.url) {
+    //    Ravok binds the signed master URL to the IP that calls getVideo, so
+    //    we return the episode hash and the app redeems its own device-bound
+    //    URL directly (the server-fetched URL would 403 on the phone).
+    if (salt && salt.url && salt.hash) {
       const wanted = audioMode === "sub" ? "japanese" : language;
       const hasTrack = saltLangs.length === 0 || saltLangs.includes(wanted);
       if (hasTrack) {
         collected.push(
           makeSource({
             id: audioMode === "sub" ? "puls-sub" : `puls-${language}`,
-            provider: "animesalt",
+            provider: "ravok",
             server: "Puls",
             detail: audioMode === "sub" ? "Japanese" : langLabel(language),
             kind: "hls",
-            url: salt.url,
+            url: "",
+            resolver: "ravok",
+            hash: salt.hash,
             language: wanted,
             subtitles: [],
             intro,
@@ -184,8 +191,8 @@ async function getStream({ id, ep, audio, lang, mal, only }) {
     const seen = new Set();
     let sources = collected
       .filter((s) => {
-        if (!s || !s.url) return false;
-        const key = `${s.kind}:${s.url}`;
+        if (!s || (!s.url && !s.hash)) return false;
+        const key = s.url ? `${s.kind}:${s.url}` : `resolver:${s.resolver}:${s.hash}`;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
