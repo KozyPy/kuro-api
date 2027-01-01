@@ -231,6 +231,12 @@ app.get(
       .filter(Boolean)
       .slice(0, 12);
     res.setHeader("Cache-Control", "no-store");
+    if (req.query.raw === "1") {
+      const { probeRawLogin } = require("./diagnostics");
+      const base = String(req.query.base || "https://api.inmoviebox.com").replace(/\/$/, "");
+      res.json({ ok: true, raw: await probeRawLogin(base) });
+      return;
+    }
     if (req.query.moviebox === "1") {
       const { probeMoviebox } = require("./diagnostics");
       res.json({ ok: true, moviebox: await probeMoviebox() });

@@ -71,6 +71,36 @@ async function probeHosts(hosts) {
 }
 
 /**
+ * Performs a raw signed guest-login request and reports the raw status,
+ * selected response headers and a body snippet. Used to tell an IP/edge
+ * block apart from a signature problem.
+ */
+async function probeRawLogin(base) {
+  const mb = require("./providers/moviebox");
+  const p = mb._private;
+  const url = `${base}/wefeed-mobile-bff/user-api/visitor-login`;
+  const body = JSON.stringify({});
+  const headers = p.signedHeaders("POST", url, body, null);
+  const started = Date.now();
+  try {
+    const res = await fetch(url, { method: "POST", headers, body, redirect: "manual" });
+    const text = await res.text().catch(() => "");
+    return {
+      base,
+      ok: res.ok,
+      status: res.status,
+      ms: Date.now() - started,
+      server: res.headers.get("server") || null,
+      cfRay: res.headers.get("cf-ray") || null,
+      contentType: res.headers.get("content-type") || null,
+      body: text.substring(0, 400),
+    };
+  } catch (err) {
+    return { base, ok: false, ms: Date.now() - started, error: err && (err.message || err.name), cause: err && err.cause && err.cause.code };
+  }
+}
+
+/**
  * Runs the real signed MovieBox guest-login + list flow and reports what
  * happened, so the deployment's network path can be debugged remotely.
  */
@@ -120,4 +150,4 @@ async function probeMoviebox() {
   return { ok: steps.every((s) => s.ok), steps };
 }
 
-module.exports = { probeHosts, probeOne, probeMoviebox, DEFAULT_HOSTS };
+module.exports = { probeHosts, probeOne, probeMoviebox, probeRawLogin, DEFAULT_HOSTS };
