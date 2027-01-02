@@ -21,6 +21,7 @@ GET /api/movie/977486567826752424
 GET /api/update
 GET /api/telemetry/install
 GET /api/telegram/status
+GET /api/share/:id
 ```
 
 ## Own backend (no third-party aggregator)

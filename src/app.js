@@ -128,6 +128,11 @@ function publicDetail(data) {
   for (const [k, v] of Object.entries(data)) {
     if (!k.startsWith("_")) out[k] = v;
   }
+  if (out.id) {
+    out.shareUrl = `kuro://detail/${out.id}`;
+    // Fallback web page for sharing when the app is not installed.
+    out.shareFallback = "https://kuro-api-rho.vercel.app/app-download";
+  }
   return out;
 }
 
@@ -272,6 +277,17 @@ app.get("/api/telegram/status", (req, res) => {
     defaultChannel: installChatId(),
   });
 });
+
+app.get("/api/share/:id", wrap(async (req, res) => {
+  const id = req.params.id;
+  const data = await getAnime(id);
+  if (!data) return res.status(404).json({ error: "Not found" });
+  res.json({
+    shareUrl: `kuro://detail/${id}`,
+    fallback: "https://kuro-api-rho.vercel.app/app-download",
+    title: data.title || data.titleEnglish || "",
+  });
+}));
 
 app.use((req, res) => {
   res.status(404).json({ error: "Not found" });
