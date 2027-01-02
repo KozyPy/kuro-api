@@ -164,7 +164,7 @@ async function probeRelays() {
  * Fetches a URL from the current runtime and returns a small snippet so
  * upstream page structure can be inspected from a different network.
  */
-async function probeFetch(url, maxLen = 1500, wantLinks = false, raw = false) {
+async function probeFetch(url, maxLen = 1500, wantLinks = false, raw = false, offset = 0) {
   const started = Date.now();
   try {
     const res = await fetch(url, {
@@ -208,7 +208,10 @@ async function probeFetch(url, maxLen = 1500, wantLinks = false, raw = false) {
       length: text.length,
       title: titleMatch ? titleMatch[1].trim().slice(0, 160) : null,
       links,
-      snippet: cleaned.slice(0, Math.max(200, Math.min(120000, Number(maxLen) || 1500))),
+      snippet: cleaned.slice(
+        Math.max(0, Number(offset) || 0),
+        Math.max(0, Number(offset) || 0) + Math.max(200, Math.min(120000, Number(maxLen) || 1500))
+      ),
     };
   } catch (err) {
     return { ok: false, ms: Date.now() - started, error: err && (err.message || err.name) };
