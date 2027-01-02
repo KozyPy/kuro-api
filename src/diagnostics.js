@@ -105,7 +105,7 @@ async function probeRawLogin(base) {
  * Fetches a URL from the current runtime and returns a small snippet so
  * upstream page structure can be inspected from a different network.
  */
-async function probeFetch(url) {
+async function probeFetch(url, maxLen = 1500) {
   const started = Date.now();
   try {
     const res = await fetch(url, {
@@ -128,7 +128,7 @@ async function probeFetch(url) {
       contentType: res.headers.get("content-type") || null,
       length: text.length,
       title: titleMatch ? titleMatch[1].trim().slice(0, 160) : null,
-      snippet: text.slice(0, 1500),
+      snippet: text.slice(0, Math.max(200, Math.min(30000, Number(maxLen) || 1500))),
     };
   } catch (err) {
     return { ok: false, ms: Date.now() - started, error: err && (err.message || err.name) };
@@ -198,7 +198,7 @@ async function probeRelays() {
  * Fetches a URL from the current runtime and returns a small snippet so
  * upstream page structure can be inspected from a different network.
  */
-async function probeFetch(url) {
+async function probeFetch(url, maxLen = 1500) {
   const started = Date.now();
   try {
     const res = await fetch(url, {
@@ -221,7 +221,7 @@ async function probeFetch(url) {
       contentType: res.headers.get("content-type") || null,
       length: text.length,
       title: titleMatch ? titleMatch[1].trim().slice(0, 160) : null,
-      snippet: text.slice(0, 1500),
+      snippet: text.slice(0, Math.max(200, Math.min(30000, Number(maxLen) || 1500))),
     };
   } catch (err) {
     return { ok: false, ms: Date.now() - started, error: err && (err.message || err.name) };
