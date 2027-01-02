@@ -120,6 +120,10 @@ async function probeFetch(url, maxLen = 1500) {
     });
     const text = await res.text().catch(() => "");
     const titleMatch = text.match(/<title[^>]*>([^<]*)<\/title>/i);
+    const cleaned = text
+      .replace(/<style[\s\S]*?<\/style>/gi, "")
+      .replace(/<script[\s\S]*?<\/script>/gi, "")
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, "");
     return {
       ok: res.ok,
       status: res.status,
@@ -128,7 +132,7 @@ async function probeFetch(url, maxLen = 1500) {
       contentType: res.headers.get("content-type") || null,
       length: text.length,
       title: titleMatch ? titleMatch[1].trim().slice(0, 160) : null,
-      snippet: text.slice(0, Math.max(200, Math.min(30000, Number(maxLen) || 1500))),
+      snippet: cleaned.slice(0, Math.max(200, Math.min(30000, Number(maxLen) || 1500))),
     };
   } catch (err) {
     return { ok: false, ms: Date.now() - started, error: err && (err.message || err.name) };
@@ -213,6 +217,10 @@ async function probeFetch(url, maxLen = 1500) {
     });
     const text = await res.text().catch(() => "");
     const titleMatch = text.match(/<title[^>]*>([^<]*)<\/title>/i);
+    const cleaned = text
+      .replace(/<style[\s\S]*?<\/style>/gi, "")
+      .replace(/<script[\s\S]*?<\/script>/gi, "")
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, "");
     return {
       ok: res.ok,
       status: res.status,
@@ -221,7 +229,7 @@ async function probeFetch(url, maxLen = 1500) {
       contentType: res.headers.get("content-type") || null,
       length: text.length,
       title: titleMatch ? titleMatch[1].trim().slice(0, 160) : null,
-      snippet: text.slice(0, Math.max(200, Math.min(30000, Number(maxLen) || 1500))),
+      snippet: cleaned.slice(0, Math.max(200, Math.min(30000, Number(maxLen) || 1500))),
     };
   } catch (err) {
     return { ok: false, ms: Date.now() - started, error: err && (err.message || err.name) };
