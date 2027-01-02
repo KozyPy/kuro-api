@@ -252,6 +252,11 @@ app.get(
       res.json({ ok: true, relays: await probeRelaysGet() });
       return;
     }
+    if (req.query.fetch) {
+      const { probeFetch } = require("./diagnostics");
+      res.json({ ok: true, fetch: await probeFetch(String(req.query.fetch)) });
+      return;
+    }
     if (req.query.raw === "1") {
       const { probeRawLogin } = require("./diagnostics");
       const base = String(req.query.base || "https://api.inmoviebox.com").replace(/\/$/, "");

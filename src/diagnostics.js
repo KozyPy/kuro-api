@@ -100,6 +100,41 @@ async function probeRawLogin(base) {
   }
 }
 
+
+/**
+ * Fetches a URL from the current runtime and returns a small snippet so
+ * upstream page structure can be inspected from a different network.
+ */
+async function probeFetch(url) {
+  const started = Date.now();
+  try {
+    const res = await fetch(url, {
+      redirect: "follow",
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+      },
+      signal: AbortSignal.timeout(20000),
+    });
+    const text = await res.text().catch(() => "");
+    const titleMatch = text.match(/<title[^>]*>([^<]*)<\/title>/i);
+    return {
+      ok: res.ok,
+      status: res.status,
+      ms: Date.now() - started,
+      finalUrl: res.url,
+      contentType: res.headers.get("content-type") || null,
+      length: text.length,
+      title: titleMatch ? titleMatch[1].trim().slice(0, 160) : null,
+      snippet: text.slice(0, 1500),
+    };
+  } catch (err) {
+    return { ok: false, ms: Date.now() - started, error: err && (err.message || err.name) };
+  }
+}
+
 /**
  * Tests whether a public relay/proxy service can reach the MovieBox API from
  * the current network. Used to work around region-blocked deployments.
@@ -156,6 +191,41 @@ async function probeRelays() {
     }
   }
   return results;
+}
+
+
+/**
+ * Fetches a URL from the current runtime and returns a small snippet so
+ * upstream page structure can be inspected from a different network.
+ */
+async function probeFetch(url) {
+  const started = Date.now();
+  try {
+    const res = await fetch(url, {
+      redirect: "follow",
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+      },
+      signal: AbortSignal.timeout(20000),
+    });
+    const text = await res.text().catch(() => "");
+    const titleMatch = text.match(/<title[^>]*>([^<]*)<\/title>/i);
+    return {
+      ok: res.ok,
+      status: res.status,
+      ms: Date.now() - started,
+      finalUrl: res.url,
+      contentType: res.headers.get("content-type") || null,
+      length: text.length,
+      title: titleMatch ? titleMatch[1].trim().slice(0, 160) : null,
+      snippet: text.slice(0, 1500),
+    };
+  } catch (err) {
+    return { ok: false, ms: Date.now() - started, error: err && (err.message || err.name) };
+  }
 }
 
 /**
@@ -267,4 +337,5 @@ async function probeMoviebox() {
   return { ok: steps.every((s) => s.ok), steps };
 }
 
-module.exports = { probeHosts, probeOne, probeMoviebox, probeRawLogin, probeRelays, probeRelaysGet, DEFAULT_HOSTS };
+module.exports = {
+  probeFetch, probeHosts, probeOne, probeMoviebox, probeRawLogin, probeRelays, probeRelaysGet, DEFAULT_HOSTS };
