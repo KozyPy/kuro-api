@@ -251,6 +251,16 @@ app.get(
       .filter(Boolean)
       .slice(0, 12);
     res.setHeader("Cache-Control", "no-store");
+    if (req.query.mobile === "1") {
+      const { probeMovieboxMobile } = require("./diagnostics");
+      res.json({ ok: true, mobile: await probeMovieboxMobile() });
+      return;
+    }
+    if (req.query.fetch) {
+      const { probeFetch } = require("./diagnostics");
+      res.json({ ok: true, fetch: await probeFetch(String(req.query.fetch), req.query.len) });
+      return;
+    }
     res.json({ ok: true, probes: await probeHosts(targets) });
   })
 );

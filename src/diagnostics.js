@@ -70,4 +70,54 @@ async function probeHosts(hosts) {
   return Promise.all(list.map((host) => probeOne(host)));
 }
 
-module.exports = { probeHosts, probeOne, DEFAULT_HOSTS };
+/**
+ * Fetches a URL from the current runtime and returns a small snippet. Used to
+ * verify upstream shapes from the deployed host (Vercel) without SSH access.
+ */
+async function probeFetch(url, maxLen = 1200) {
+  const started = Date.now();
+  try {
+    const res = await fetch(url, {
+      redirect: "follow",
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+        Accept: "application/json,text/html;q=0.9,*/*;q=0.8",
+      },
+      signal: AbortSignal.timeout(20000),
+    });
+    const text = await res.text().catch(() => "");
+    return {
+      ok: res.ok,
+      status: res.status,
+      ms: Date.now() - started,
+      finalUrl: res.url,
+      contentType: res.headers.get("content-type") || null,
+      length: text.length,
+      snippet: text.slice(0, Math.max(200, Math.min(20000, Number(maxLen) || 1200))),
+    };
+  } catch (err) {
+    return { ok: false, ms: Date.now() - started, error: err && (err.message || err.name) };
+  }
+}
+
+/**
+ * Signed mobile BFF health check: performs a guest login and one signed
+ * subject fetch so deployments can confirm the mobile lane is reachable.
+ */
+async function probeMovieboxMobile() {
+  const { _private } = require("./providers/moviebox");
+  const token = await _private.getToken().catch(() => null);
+  const url =
+    "https://api6.aoneroom.com/wefeed-mobile-bff/subject-api/get?subjectId=2188973988783817112&host=moviebox.ph";
+  const headers = _private.signedHeaders("GET", url, null, token);
+  try {
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
+    const text = await res.text().catch(() => "");
+    return { ok: res.ok, status: res.status, snippet: text.slice(0, 240) };
+  } catch (err) {
+    return { ok: false, error: err && (err.message || err.name) };
+  }
+}
+
+module.exports = { probeHosts, probeOne, probeFetch, probeMovieboxMobile, DEFAULT_HOSTS };
