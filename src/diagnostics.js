@@ -102,59 +102,6 @@ async function probeRawLogin(base) {
 
 
 /**
- * Fetches a URL from the current runtime and returns a small snippet so
- * upstream page structure can be inspected from a different network.
- */
-async function probeFetch(url, maxLen = 1500, wantLinks = false) {
-  const started = Date.now();
-  try {
-    const res = await fetch(url, {
-      redirect: "follow",
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
-        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.9",
-      },
-      signal: AbortSignal.timeout(20000),
-    });
-    const text = await res.text().catch(() => "");
-    const titleMatch = text.match(/<title[^>]*>([^<]*)<\/title>/i);
-    const cleaned = text
-      .replace(/<style[\s\S]*?<\/style>/gi, "")
-      .replace(/<script[\s\S]*?<\/script>/gi, "")
-      .replace(/<noscript[\s\S]*?<\/noscript>/gi, "");
-    let links = [];
-    if (wantLinks) {
-      const re = /<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-      const seen = new Set();
-      let m;
-      while ((m = re.exec(text)) && links.length < 250) {
-        const href = m[1];
-        const label = m[2].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
-        const key = href + "|" + label;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        links.push({ href, text: label });
-      }
-    }
-    return {
-      ok: res.ok,
-      status: res.status,
-      ms: Date.now() - started,
-      finalUrl: res.url,
-      contentType: res.headers.get("content-type") || null,
-      length: text.length,
-      title: titleMatch ? titleMatch[1].trim().slice(0, 160) : null,
-      links,
-      snippet: cleaned.slice(0, Math.max(200, Math.min(120000, Number(maxLen) || 1500))),
-    };
-  } catch (err) {
-    return { ok: false, ms: Date.now() - started, error: err && (err.message || err.name) };
-  }
-}
-
-/**
  * Tests whether a public relay/proxy service can reach the MovieBox API from
  * the current network. Used to work around region-blocked deployments.
  */
@@ -217,7 +164,7 @@ async function probeRelays() {
  * Fetches a URL from the current runtime and returns a small snippet so
  * upstream page structure can be inspected from a different network.
  */
-async function probeFetch(url, maxLen = 1500, wantLinks = false) {
+async function probeFetch(url, maxLen = 1500, wantLinks = false, raw = false) {
   const started = Date.now();
   try {
     const res = await fetch(url, {
@@ -232,10 +179,12 @@ async function probeFetch(url, maxLen = 1500, wantLinks = false) {
     });
     const text = await res.text().catch(() => "");
     const titleMatch = text.match(/<title[^>]*>([^<]*)<\/title>/i);
-    const cleaned = text
-      .replace(/<style[\s\S]*?<\/style>/gi, "")
-      .replace(/<script[\s\S]*?<\/script>/gi, "")
-      .replace(/<noscript[\s\S]*?<\/noscript>/gi, "");
+    const cleaned = raw
+      ? text
+      : text
+          .replace(/<style[\s\S]*?<\/style>/gi, "")
+          .replace(/<script[\s\S]*?<\/script>/gi, "")
+          .replace(/<noscript[\s\S]*?<\/noscript>/gi, "");
     let links = [];
     if (wantLinks) {
       const re = /<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
