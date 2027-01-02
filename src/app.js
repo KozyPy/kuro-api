@@ -122,13 +122,22 @@ app.get(
   })
 );
 
+function publicDetail(data) {
+  if (!data || typeof data !== "object") return data;
+  const out = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (!k.startsWith("_")) out[k] = v;
+  }
+  return out;
+}
+
 app.get(
   "/api/movie/:id",
   wrap(async (req, res) => {
     const data = await getAnime(req.params.id);
     if (!data) return res.status(404).json({ error: "Movie not found" });
     res.setHeader("Cache-Control", "public, s-maxage=900, stale-while-revalidate=3600");
-    res.json(data);
+    res.json(publicDetail(data));
   })
 );
 
@@ -158,7 +167,7 @@ app.get(
     const data = await getAnime(req.params.id);
     if (!data) return res.status(404).json({ error: "Anime not found" });
     res.setHeader("Cache-Control", "public, s-maxage=900, stale-while-revalidate=3600");
-    res.json(data);
+    res.json(publicDetail(data));
   })
 );
 
@@ -242,32 +251,6 @@ app.get(
       .filter(Boolean)
       .slice(0, 12);
     res.setHeader("Cache-Control", "no-store");
-    if (req.query.relays === "1") {
-      const { probeRelays } = require("./diagnostics");
-      res.json({ ok: true, relays: await probeRelays() });
-      return;
-    }
-    if (req.query.relaysGet === "1") {
-      const { probeRelaysGet } = require("./diagnostics");
-      res.json({ ok: true, relays: await probeRelaysGet() });
-      return;
-    }
-    if (req.query.fetch) {
-      const { probeFetch } = require("./diagnostics");
-      res.json({ ok: true, fetch: await probeFetch(String(req.query.fetch), req.query.len, req.query.links === "1", req.query.raw === "1", req.query.offset) });
-      return;
-    }
-    if (req.query.raw === "1") {
-      const { probeRawLogin } = require("./diagnostics");
-      const base = String(req.query.base || "https://api.inmoviebox.com").replace(/\/$/, "");
-      res.json({ ok: true, raw: await probeRawLogin(base) });
-      return;
-    }
-    if (req.query.moviebox === "1") {
-      const { probeMoviebox } = require("./diagnostics");
-      res.json({ ok: true, moviebox: await probeMoviebox() });
-      return;
-    }
     res.json({ ok: true, probes: await probeHosts(targets) });
   })
 );

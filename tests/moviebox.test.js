@@ -9,6 +9,11 @@ const {
   streamFromSignCookie,
   mediaUrlFromHtml,
   sourcePageCandidates,
+  isVerifiedMovieStream,
+  h5PlayHeaders,
+  h5ItemCard,
+  pickDubEntry,
+  movieboxLanguages,
   _private,
 } = require("../src/providers/moviebox");
 
@@ -162,4 +167,96 @@ test("sourcePageCandidates returns empty when nothing usable is available", () =
     sourcePageCandidates({ resourceDetectors: [{ resourceLink: "https://macdn.aoneroom.com/other/x.mp4" }] }, []),
     []
   );
+});
+
+test("MovieBox verification rejects dummy ad/trailer clips and accepts real movies", () => {
+  const { isVerifiedMovieStream } = require("../src/providers/moviebox");
+  // 23-second, ~0.8 MB placeholder served on macdn .../other/
+  assert.equal(
+    isVerifiedMovieStream(
+      { url: "https://macdn.aoneroom.com/other/2026/10/10/x.mp4", duration: 23, size: 824720 },
+      7680
+    ),
+    false
+  );
+  // Same short placeholder even if it were hosted elsewhere.
+  assert.equal(
+    isVerifiedMovieStream(
+      { url: "https://bcdnxw.hakunaymatata.com/tran-audio/x.mp4", duration: 23, size: 824720 },
+      7680
+    ),
+    false
+  );
+  // Trailer-length clip on an unknown title is still rejected.
+  assert.equal(
+    isVerifiedMovieStream(
+      { url: "https://bcdnxw.hakunaymatata.com/tran-audio/trailer.mp4", duration: 121, size: 5001909 },
+      0
+    ),
+    false
+  );
+  // Real feature-length stream matching metadata duration.
+  assert.equal(
+    isVerifiedMovieStream(
+      {
+        url: "https://bcdnxw.hakunaymatata.com/tran-audio/20250609/x.mp4",
+        duration: 7675,
+        size: 418170977,
+      },
+      7680
+    ),
+    true
+  );
+  // Duration mismatch (e.g. 10-minute preview for a 2-hour movie).
+  assert.equal(
+    isVerifiedMovieStream(
+      { url: "https://bcdnxw.hakunaymatata.com/tran-audio/p.mp4", duration: 600, size: 120000000 },
+      7200
+    ),
+    false
+  );
+});
+
+test("MovieBox web play headers unlock the real streams", () => {
+  const headers = h5PlayHeaders("deadpool-and-wolverine-hindi-O3V3YTRrJr");
+  assert.equal(headers.Referer, "https://moviebox01.com/detail/deadpool-and-wolverine-hindi-O3V3YTRrJr");
+  assert.equal(headers["X-Vip-Restrict"], "0");
+  assert.equal(headers["x-fetc-url"], "h5sec\u00a0");
+  assert.equal(headers["x-fetch-thief"], "everyday\u00a0");
+  assert.equal(headers["x-fetch-thief1"], "everyday1\u00a0");
+});
+
+test("MovieBox picks dub language variants and lists languages", () => {
+  const dubs = [
+    { subjectId: "8319000940355404624", lanName: "Original Audio", lanCode: "en", original: true, type: 0, detailPath: "dp-en" },
+    { subjectId: "6651645794753856824", lanName: "Arabic sub", lanCode: "ar", original: false, type: 1, detailPath: "dp-ar-sub" },
+    { subjectId: "375424786782110040", lanName: "Hindi dub", lanCode: "hi", original: false, type: 0, detailPath: "dp-hi" },
+    { subjectId: "6430926321069052240", lanName: "esla dub", lanCode: "esla", original: false, type: 0, detailPath: "dp-es" },
+  ];
+  const detail = { id: "375424786782110040", _dubs: dubs };
+  assert.equal(pickDubEntry(dubs, "dub", "hindi").subjectId, "375424786782110040");
+  assert.equal(pickDubEntry(dubs, "sub", "japanese").subjectId, "8319000940355404624");
+  assert.equal(pickDubEntry(dubs, "dub", "spanish").subjectId, "6430926321069052240");
+  assert.deepEqual(
+    movieboxLanguages(detail).map((l) => l.key),
+    ["english", "hindi", "spanish"]
+  );
+});
+
+test("MovieBox H5 item cards keep language tags and skip music rows", () => {
+  const card = h5ItemCard({
+    subjectId: "5694835473294706112",
+    subjectType: 1,
+    title: "Jawan [Hindi]",
+    releaseDate: "2023-09-07",
+    imdbRatingValue: "7.0",
+    cover: { url: "https://pbcdn.example/jawan.jpg" },
+    detailPath: "jawan-hindi-aflid4epGM6",
+  });
+  assert.equal(card.title, "Jawan [Hindi]");
+  assert.equal(card.type, "MOVIE");
+  assert.equal(card.year, 2023);
+  assert.equal(card.image, "https://pbcdn.example/jawan.jpg");
+  // subjectType 6 is a music/playlist row and must not show up as a movie.
+  assert.equal(h5ItemCard({ subjectId: "5289741957596595544", subjectType: 6, title: "DJ Mix" }), null);
 });
