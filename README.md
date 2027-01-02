@@ -54,6 +54,8 @@ Android app can keep sending `genres=1,14`; the backend maps them to AniList gen
   `GET /api/movies` lists movies, `GET /api/browse?source=moviebox` lists movies or
   series, `GET /api/search` merges AniList and MovieBox results, and
   `GET /api/movie/:id` returns MovieBox metadata (seasons/episodes, dubs).
+- If MovieBox is unreachable (for example region-blocked from a host), `/api/movies`
+  and `/api/browse?source=moviebox` fall back to the AniList movie/series catalog.
 - Stream requests for MovieBox ids (`GET /api/stream?id=<movieboxId>&ep=1`) resolve
   sources for the original or a dub subject (Hindi, Tamil, Telugu … dubs are separate
   MovieBox subjects), so movies and series episodes play and download like anime.

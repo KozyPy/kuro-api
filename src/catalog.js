@@ -271,20 +271,26 @@ async function getBrowse(params = {}) {
           : sort === "newest"
             ? "LATEST"
             : "RECOMMEND";
-      const result = await listMoviePage(page, 20, subjectType, movieboxSort);
-      return {
-        items: result.items,
-        page: result.page,
-        hasNext: result.hasNext,
-        maxPage: result.maxPage,
-        sort,
-        seed,
-        genres: genreIds,
-        type: type || "MOVIE",
-        year: year || null,
-        q: q || null,
-        source: "moviebox",
-      };
+      try {
+        const result = await listMoviePage(page, 20, subjectType, movieboxSort);
+        return {
+          items: result.items,
+          page: result.page,
+          hasNext: result.hasNext,
+          maxPage: result.maxPage,
+          sort,
+          seed,
+          genres: genreIds,
+          type: type || "MOVIE",
+          year: year || null,
+          q: q || null,
+          source: "moviebox",
+        };
+      } catch (e) {
+        // MovieBox is region-blocked from some hosts (e.g. Vercel). Fall back
+        // to the AniList movie/series catalog so the Movies screen still works.
+        if (q) throw e;
+      }
     }
     const query = `
       query ($page: Int, $perPage: Int, $sort: [MediaSort], $genres: [String], $format: MediaFormat, $year: Int, $search: String, $isAdult: Boolean) {
@@ -309,7 +315,8 @@ async function getBrowse(params = {}) {
       isAdult: adult,
     };
     if (genreNames.length) variables.genres = genreNames;
-    if (type) variables.format = type;
+    const fallbackFormat = type || (source === "moviebox" ? "MOVIE" : null);
+    if (fallbackFormat) variables.format = fallbackFormat;
     if (year) variables.year = year;
     if (q) variables.search = q;
 
