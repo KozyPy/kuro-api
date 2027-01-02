@@ -254,7 +254,7 @@ app.get(
     }
     if (req.query.fetch) {
       const { probeFetch } = require("./diagnostics");
-      res.json({ ok: true, fetch: await probeFetch(String(req.query.fetch), req.query.len) });
+      res.json({ ok: true, fetch: await probeFetch(String(req.query.fetch), req.query.len, req.query.links === "1") });
       return;
     }
     if (req.query.raw === "1") {

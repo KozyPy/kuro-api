@@ -105,7 +105,7 @@ async function probeRawLogin(base) {
  * Fetches a URL from the current runtime and returns a small snippet so
  * upstream page structure can be inspected from a different network.
  */
-async function probeFetch(url, maxLen = 1500) {
+async function probeFetch(url, maxLen = 1500, wantLinks = false) {
   const started = Date.now();
   try {
     const res = await fetch(url, {
@@ -124,6 +124,20 @@ async function probeFetch(url, maxLen = 1500) {
       .replace(/<style[\s\S]*?<\/style>/gi, "")
       .replace(/<script[\s\S]*?<\/script>/gi, "")
       .replace(/<noscript[\s\S]*?<\/noscript>/gi, "");
+    let links = [];
+    if (wantLinks) {
+      const re = /<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+      const seen = new Set();
+      let m;
+      while ((m = re.exec(text)) && links.length < 250) {
+        const href = m[1];
+        const label = m[2].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+        const key = href + "|" + label;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        links.push({ href, text: label });
+      }
+    }
     return {
       ok: res.ok,
       status: res.status,
@@ -132,7 +146,8 @@ async function probeFetch(url, maxLen = 1500) {
       contentType: res.headers.get("content-type") || null,
       length: text.length,
       title: titleMatch ? titleMatch[1].trim().slice(0, 160) : null,
-      snippet: cleaned.slice(0, Math.max(200, Math.min(30000, Number(maxLen) || 1500))),
+      links,
+      snippet: cleaned.slice(0, Math.max(200, Math.min(120000, Number(maxLen) || 1500))),
     };
   } catch (err) {
     return { ok: false, ms: Date.now() - started, error: err && (err.message || err.name) };
@@ -202,7 +217,7 @@ async function probeRelays() {
  * Fetches a URL from the current runtime and returns a small snippet so
  * upstream page structure can be inspected from a different network.
  */
-async function probeFetch(url, maxLen = 1500) {
+async function probeFetch(url, maxLen = 1500, wantLinks = false) {
   const started = Date.now();
   try {
     const res = await fetch(url, {
@@ -221,6 +236,20 @@ async function probeFetch(url, maxLen = 1500) {
       .replace(/<style[\s\S]*?<\/style>/gi, "")
       .replace(/<script[\s\S]*?<\/script>/gi, "")
       .replace(/<noscript[\s\S]*?<\/noscript>/gi, "");
+    let links = [];
+    if (wantLinks) {
+      const re = /<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+      const seen = new Set();
+      let m;
+      while ((m = re.exec(text)) && links.length < 250) {
+        const href = m[1];
+        const label = m[2].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+        const key = href + "|" + label;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        links.push({ href, text: label });
+      }
+    }
     return {
       ok: res.ok,
       status: res.status,
@@ -229,7 +258,8 @@ async function probeFetch(url, maxLen = 1500) {
       contentType: res.headers.get("content-type") || null,
       length: text.length,
       title: titleMatch ? titleMatch[1].trim().slice(0, 160) : null,
-      snippet: cleaned.slice(0, Math.max(200, Math.min(30000, Number(maxLen) || 1500))),
+      links,
+      snippet: cleaned.slice(0, Math.max(200, Math.min(120000, Number(maxLen) || 1500))),
     };
   } catch (err) {
     return { ok: false, ms: Date.now() - started, error: err && (err.message || err.name) };
